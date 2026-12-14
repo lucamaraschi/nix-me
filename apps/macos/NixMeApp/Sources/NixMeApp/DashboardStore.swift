@@ -191,7 +191,7 @@ final class DashboardStore: ObservableObject {
         do {
             machineDriftResult = try await ManagementActionClient(configurationDirectory: directory)
                 .machineDrift(command, hostname: snapshot.host.hostname, request: request, onProgress: { [weak self] line in
-                    Task { @MainActor in self?.machineDriftProgress = line }
+                    Task { @MainActor [weak self] in self?.machineDriftProgress = line }
                 })
         } catch {
             machineDriftError = error.localizedDescription
