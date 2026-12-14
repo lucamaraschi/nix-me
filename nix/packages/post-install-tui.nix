@@ -14,7 +14,7 @@
       in name != "node_modules" && name != "dist" && name != ".git";
   };
 
-  npmDepsHash = "sha256-4FAxSilbCStcfPx6nOuf7kDBe8q0nZTi5XGOc3SnY5E=";
+  npmDepsHash = "sha256-q6st/kdw0Qdb9b/5FzykgA8W76YGxgkZ/EutWRhCHIw=";
   npmBuildScript = "build";
 
   installPhase = ''
