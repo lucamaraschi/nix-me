@@ -36,6 +36,12 @@ cask's zap stanza. These signals produce a reviewable initial classification:
 and local recipe links live in `packages/app-state/catalog/homebrew-behavior-overrides.json`, so a
 refresh updates rankings and manifest evidence without erasing research.
 
+The weekly **Homebrew catalog freshness** workflow reports newer upstream
+snapshots separately from engine CI. Expected snapshot differences produce a
+warning and review instructions; fetch or generation errors still fail the
+workflow. App-state CI continues to validate the checked-in catalog and its
+derived metrics without depending on live Homebrew data.
+
 Confidence is part of the data. `high` means a curated mechanism, `medium` is a
 Homebrew-path inference that capture still needs to confirm, and `low` means the
 cask exposes only an app artifact and requires direct investigation.
