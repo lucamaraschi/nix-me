@@ -8,7 +8,6 @@ on:
 permissions:
   actions: write
   contents: write
-  pull-requests: write
 
 concurrency:
   group: flake-input-update
@@ -35,12 +34,11 @@ jobs:
           else
             echo "changed=true" >>"$GITHUB_OUTPUT"
           fi
-      - name: Create or refresh draft pull request
+      - name: Publish the candidate branch
         if: steps.update.outputs.changed == 'true'
-        id: pull-request
+        id: candidate
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           UPDATE_BRANCH: automation/flake-inputs
         run: |
           set -euo pipefail
@@ -53,57 +51,31 @@ jobs:
             "refs/heads/$UPDATE_BRANCH:refs/remotes/origin/$UPDATE_BRANCH" || true
           git push --force-with-lease origin "HEAD:refs/heads/$UPDATE_BRANCH"
 
-          body="$RUNNER_TEMP/flake-update-pr.md"
-          cat >"$body" <<'BODY'
-          This draft is maintained by the weekly flake-input update workflow.
-
-          Review requirements:
-
-          - inspect the input revision and upstream release changes;
-          - require a green **Nix configuration** run for the current commit;
-          - investigate unexpected source builds under `docs/NIX_UPDATES.md`;
-          - keep every flake host represented in `nix/host-matrix.json`;
-          - mark ready and merge only after human review.
-
-          This automation never activates a host or merges its own pull request.
-          BODY
-
-          number="$(
-            gh pr list \
-              --repo "$GITHUB_REPOSITORY" \
-              --base main \
-              --head "$UPDATE_BRANCH" \
-              --state open \
-              --json number \
-              --jq '.[0].number'
-          )"
-          if [[ -z "$number" ]]; then
-            url="$(
-              gh pr create \
-                --repo "$GITHUB_REPOSITORY" \
-                --base main \
-                --head "$UPDATE_BRANCH" \
-                --title "Update flake inputs" \
-                --body-file "$body" \
-                --draft
-            )"
-          else
-            gh pr edit "$number" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Update flake inputs" \
-              --body-file "$body"
-            url="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
-          fi
-          echo "Pull request: $url"
-          echo "branch=$UPDATE_BRANCH" >>"$GITHUB_OUTPUT"
+          printf 'branch=%s\n' "$UPDATE_BRANCH" >>"$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
       - name: Dispatch full Nix validation
         if: steps.update.outputs.changed == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATE_BRANCH: ${{ steps.pull-request.outputs.branch }}
+          UPDATE_BRANCH: ${{ steps.candidate.outputs.branch }}
         run: |
           set -euo pipefail
           gh workflow run nix-ci.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$UPDATE_BRANCH"
+      - name: Show the review handoff
+        if: always() && steps.candidate.outcome == 'success'
+        shell: bash
+        env:
+          UPDATE_BRANCH: ${{ steps.candidate.outputs.branch }}
+          UPDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            printf 'Candidate commit: %s\n\n' "$UPDATE_SHA"
+            printf '[Compare changes or open a draft PR](%s/compare/main...%s?expand=1).\n\n' \
+              "$repo_url" "$UPDATE_BRANCH"
+            printf 'Check the [Nix validation runs](%s/actions/workflows/nix-ci.yml?query=branch%%3A%s) for the exact candidate commit before merging.\n' \
+              "$repo_url" "$UPDATE_BRANCH"
+          } >>"$GITHUB_STEP_SUMMARY"

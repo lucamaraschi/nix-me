@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Keep the explicit stale-snapshot status (3) distinct from tool failures.
+trap 'exit 1' ERR
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT="$PROJECT_DIR/packages/app-state/catalog/homebrew-top-200-apps.json"

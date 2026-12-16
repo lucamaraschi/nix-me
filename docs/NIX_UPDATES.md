@@ -44,15 +44,19 @@ Adding or removing a host therefore requires updating `flake.nix` and
 `Flake input updates` runs every Monday at 16:17 UTC and can also be dispatched
 manually. It starts from `main`, runs `nix flake update`, and, when the lock file
 changes, force-updates the dedicated `automation/flake-inputs` branch using a
-lease. It then creates or refreshes a draft pull request and explicitly
-dispatches `Nix configuration` on that exact branch.
+lease. It explicitly dispatches `Nix configuration` on that branch and adds
+the candidate SHA, comparison link, and validation link to the run summary.
+Open a draft PR from that comparison when ready to review. The workflow does
+not need permission to create, approve, or merge pull requests.
 
 The explicit dispatch is required because GitHub intentionally suppresses most
 new workflow events caused by its own `GITHUB_TOKEN`. It ensures the generated
 commit receives the same full-host evaluation and managed-package builds as a
 human-authored Nix change.
 
-Before marking an update pull request ready, a reviewer must:
+The candidate branch is bot-owned and may change on the next run, including
+while a draft is open. Before marking an update pull request ready, a reviewer
+must:
 
 1. Inspect every input revision change and upstream release notes where the
    change is material.
