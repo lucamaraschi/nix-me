@@ -136,39 +136,3 @@ struct SettingsOverviewCard: View {
         .oxidePanel()
     }
 }
-
-struct RepositoryOverviewCard: View {
-    let git: GitState?
-    let openRepository: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("CENTRAL REPOSITORY // GIT", systemImage: "arrow.up.doc")
-                .oxideLabel(color: OxidePalette.green)
-            Text(title).font(.title3.weight(.semibold))
-            if let git {
-                Text("\(git.ahead) commits ahead · \(git.behind) behind last known upstream")
-                Text(git.upstream ?? "No upstream configured").font(.caption.monospaced())
-            }
-            Text(
-                "Save writes settings into your local checkout. Review the files, commit, then push with your Git client. Applying the system does not publish settings."
-            )
-            .font(.callout).foregroundStyle(.secondary)
-            Text("Upstream status is local Git metadata, not a fresh network check. Other checkout changes may be included.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("Open Repository Folder", systemImage: "folder", action: openRepository)
-                .buttonStyle(OxideButtonStyle(variant: .secondary))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .oxidePanel()
-    }
-
-    private var title: String {
-        guard let git, git.repository else { return "Repository status unavailable" }
-        if git.dirty { return "Local files need Git review" }
-        if git.ahead > 0 && git.behind > 0 { return "Branches have diverged" }
-        if git.ahead > 0 { return "Commits ready to push" }
-        if git.behind > 0 { return "Upstream changes to review" }
-        return git.upstream == nil ? "Set an upstream in your Git client" : "No local changes to publish"
-    }
-}

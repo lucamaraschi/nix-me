@@ -1,27 +1,5 @@
 import SwiftUI
 
-struct MachineDriftOverviewCard: View {
-    let plan: MachineDriftPlan?
-    let isScanning: Bool
-    let error: String?
-    let review: () -> Void
-
-    var body: some View {
-        HStack(spacing: 16) {
-            Image(systemName: "desktopcomputer").font(.title).foregroundStyle(OxidePalette.amber)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("MAC → CONFIGURATION").oxideLabel()
-                Text(isScanning ? "Checking this Mac…" : plan?.summary ?? "Check this Mac against its configuration")
-                    .font(.headline)
-                Text(error ?? "Review local changes and choose what to save back to the repository.")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            Spacer()
-            Button("Review Mac Changes", action: review).buttonStyle(OxideButtonStyle(variant: .secondary))
-        }.padding(20).background(OxidePalette.panel).overlay(Rectangle().stroke(OxidePalette.border))
-    }
-}
-
 struct MachineDriftView: View {
     @ObservedObject var store: DashboardStore
     @State private var selected = Set<String>()
