@@ -238,7 +238,6 @@ struct DashboardView: View {
                     store.reviewingMachineDrift = true
                     store.selectedSection = .configurationChanges
                 },
-                applyConfiguration: { showingApplyConfirmation = true },
                 isApplying: store.isApplying
             )
         case .configuration:
@@ -624,7 +623,6 @@ private struct OverviewView: View {
     let isScanningDrift: Bool
     let driftError: String?
     let reviewDrift: () -> Void
-    let applyConfiguration: () -> Void
     let isApplying: Bool
     @State private var showingConfigurationDetails = false
 
@@ -644,14 +642,14 @@ private struct OverviewView: View {
                     }
                 }
 
-                OverviewStatusHero(
-                    snapshot: snapshot,
-                    isApplying: isApplying,
-                    reviewChanges: openConfigurationChanges,
-                    applyConfiguration: applyConfiguration
+                OverviewConfigurationStatusView(
+                    local: OverviewConfigurationStatus.local(plan: drift, isScanning: isScanningDrift, error: driftError),
+                    apply: OverviewConfigurationStatus.apply(state: snapshot.configuration.applyState, isApplying: isApplying),
+                    publish: OverviewConfigurationStatus.publish(git: snapshot.configuration.git, saved: drift?.publication),
+                    reviewLocal: reviewDrift,
+                    reviewApply: openConfigurationChanges,
+                    openRepository: openRepository
                 )
-
-                MachineDriftOverviewCard(plan: drift, isScanning: isScanningDrift, error: driftError, review: reviewDrift)
 
                 LazyVGrid(
                     columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)],
@@ -663,7 +661,6 @@ private struct OverviewView: View {
                         reviews: settingsReviews,
                         openSettings: openAppSettings
                     )
-                    RepositoryOverviewCard(git: snapshot.configuration.git, openRepository: openRepository)
                     SoftwareOverviewCard(snapshot: snapshot, openSoftware: openSoftware)
                     UpdatesOverviewCard(snapshot: snapshot, openUpdates: openUpdates)
                     ProjectsOverviewCard(snapshot: snapshot, openProjects: openProjects)
@@ -687,118 +684,6 @@ private struct OverviewView: View {
             .padding(28)
         }
         .navigationTitle("Overview")
-    }
-}
-
-private struct OverviewStatusHero: View {
-    let snapshot: ManagementSnapshot
-    let isApplying: Bool
-    let reviewChanges: () -> Void
-    let applyConfiguration: () -> Void
-
-    var body: some View {
-        HStack(spacing: 22) {
-            ZStack {
-                Rectangle()
-                    .fill(tint.opacity(0.12))
-                    .overlay(Rectangle().stroke(tint.opacity(0.48)))
-                Image(systemName: symbol)
-                    .font(.system(size: 38, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 82, height: 82)
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text(title)
-                    .font(.system(size: 24, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(OxidePalette.primary)
-                Text(summary)
-                    .font(.system(.subheadline, design: .monospaced))
-                    .foregroundStyle(OxidePalette.secondary)
-                HStack(spacing: 8) {
-                    HeroMetadataPill(symbol: "point.3.connected.trianglepath.dotted", text: snapshot.configuration.git?.branch ?? "No branch")
-                    HeroMetadataPill(symbol: "clock.arrow.circlepath", text: "Generation \(snapshot.configuration.generation.map(String.init) ?? "unknown")")
-                }
-            }
-
-            Spacer(minLength: 20)
-
-            if isApplying {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.large)
-                    Text("Applying…")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-            } else if snapshot.configuration.applyState == "unknown" {
-                Button("Establish Baseline", systemImage: "arrow.triangle.2.circlepath", action: applyConfiguration)
-                    .buttonStyle(OxideButtonStyle(variant: .primary))
-            } else if snapshot.configuration.applyState == "pending" {
-                HStack {
-                    Button("Review Changes", action: reviewChanges)
-                        .buttonStyle(OxideButtonStyle(variant: .secondary))
-                    Button("Apply", systemImage: "checkmark.circle", action: applyConfiguration)
-                        .buttonStyle(OxideButtonStyle(variant: .primary))
-                }
-            }
-        }
-        .padding(24)
-        .background(OxidePalette.panel.opacity(0.88))
-        .overlay(Rectangle().stroke(tint.opacity(0.4), lineWidth: 1))
-    }
-
-    private var title: String {
-        switch snapshot.configuration.applyState {
-        case "current": "System configuration applied"
-        case "pending": "Changes are ready to apply"
-        default: "Finish setting up this Mac"
-        }
-    }
-
-    private var summary: String {
-        guard snapshot.configuration.applyState != "unknown" else {
-            return "Apply once to record the configuration currently active on this Mac."
-        }
-        let differences = snapshot.softwareDifferences
-        if snapshot.configuration.applyState == "current" {
-            return "This checkout matches the applied system. App preferences and Git publishing are checked separately below."
-        }
-        if differences.isEmpty {
-            return "Configuration files or project settings changed; no software selections changed."
-        }
-        return "\(differences.count) software change\(differences.count == 1 ? "" : "s") and configuration updates are waiting."
-    }
-
-    private var tint: Color {
-        switch snapshot.configuration.applyState {
-        case "current": .green
-        case "pending": .orange
-        default: .cyan
-        }
-    }
-
-    private var symbol: String {
-        switch snapshot.configuration.applyState {
-        case "current": "checkmark.seal.fill"
-        case "pending": "arrow.left.arrow.right.circle.fill"
-        default: "sparkles"
-        }
-    }
-}
-
-private struct HeroMetadataPill: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(OxidePalette.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(OxidePalette.panelRaised)
-            .overlay(Rectangle().stroke(OxidePalette.border))
     }
 }
 
