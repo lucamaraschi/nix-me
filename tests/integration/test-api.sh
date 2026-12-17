@@ -362,6 +362,23 @@ if grep -Eq '(^| )(apply|diff|registry)( |$)' "$TEMP_DIR/fake-engine.log"; then
   exit 1
 fi
 
+# The native app invokes /bin/bash, including macOS Bash 3.2 with nounset.
+jq '.appState = {enabled: false, settingsProfiles: [], valueFiles: []}' \
+  "$NIX_ME_DESIRED_MANIFEST" >"$TEMP_DIR/no-app-state-values.json"
+(
+  unset NIX_ME_APP_STATE_VALUES NIX_ME_APP_STATE_STATUS
+  export NIX_ME_DESIRED_MANIFEST="$TEMP_DIR/no-app-state-values.json"
+  export NIX_ME_APP_STATE_ENGINE="$TEMP_DIR/fake engine/nix-me-apps"
+  export FAKE_APP_STATE_ENGINE_LOG="$TEMP_DIR/no-values-engine.log"
+  /bin/bash "$REPO_DIR/packages/management-api/bin/nix-me-api" snapshot >"$TEMP_DIR/no-values-snapshot.json"
+)
+jq -e '
+  .configuration.exists and
+  .appStateSettings.enabled == false and
+  any(.appStateSettings.applications[]; .id == "rectangle" and .configurationSources == []) and
+  any(.appState.warnings[]; contains("no values files are configured"))
+' "$TEMP_DIR/no-values-snapshot.json" >/dev/null
+
 cat >"$TEMP_DIR/fake-legacy-nix-me-apps" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >>"$FAKE_APP_STATE_ENGINE_LOG"

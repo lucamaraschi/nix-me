@@ -160,7 +160,7 @@ Select only the differences you want to handle:
   remote check. For recognized older checkouts, the review also includes the
   missing support module and import; Nix validation failures roll back those
   edits. Custom or ambiguous module layouts are never overwritten.
-- **Other Action > Discard Selected Mac Changes** is the opposite direction.
+- **Restore on This Mac…**, next to **Review Save**, is the opposite direction.
   It reinstalls missing packages, uninstalls selected
   undeclared packages, or restores selected files. Confirm the effects first.
   File entries are renamed to adjacent `.nix-me-backup-<id>` backups before

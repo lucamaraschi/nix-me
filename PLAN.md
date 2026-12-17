@@ -202,7 +202,7 @@ separately. No automatic cleanup, Git writes, or global-profile promotion.
 | DRIFT-004 | Implemented locally | Per-app/tool destination dropdowns with expandable source/path/host details. Mixed shared, type, profile, and machine destinations use one combined review and rollback-protected save. Evaluated membership and per-host effects preserve exceptions; stale assignments and conflicting peer profiles are rejected. Existing already-saved overrides are not automatically moved between scopes; dotfiles stay machine-only. |
 | DRIFT-005 | Follow-up | Extend coverage to directory-managed dotfiles, Nix user profiles, App Store inventory, and declared system preferences; define safe ownership and restore semantics before enabling actions. |
 | DRIFT-006 | Follow-up | Show expected versus observed package versions; explicitly distinguish pinned Nix outputs from unpinned Homebrew releases. Do not promise reproducible Homebrew downgrades. |
-| DRIFT-007 | Backend accepted | Real Homebrew formula install/uninstall, scoped Keep, and two Home Manager activations passed in a disposable macOS VM. See `docs/beta/DRIFT-007-2026-12-15.md`. Native UI and cask smoke tests are separate. |
+| DRIFT-007 | Accepted | Disposable macOS tests passed for formula and cask restore, scoped Keep, repeat Home Manager activation, and the native Changes and Overview flows. See `docs/beta/DRIFT-007-2026-12-15.md`. |
 
 ## Decision log
 
