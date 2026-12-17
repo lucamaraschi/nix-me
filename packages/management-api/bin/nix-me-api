@@ -157,7 +157,7 @@ application_configuration_sources() {
   local sources='[]'
   local values_path file relative_path scope label profile
 
-  for values_path in "${app_state_values_paths[@]}"; do
+  for values_path in ${app_state_values_paths[@]+"${app_state_values_paths[@]}"}; do
     [[ -n "$values_path" ]] || continue
     if [[ -d "$values_path" ]]; then
       while IFS= read -r file; do
@@ -944,6 +944,8 @@ fi
 
 recipe_path_list="${NIX_ME_APP_STATE_RECIPES:-$CONFIG_DIR/packages/app-state/recipes}"
 IFS=':' read -r -a app_state_recipe_paths <<<"$recipe_path_list"
+# A host with no app-state values has an empty array. Bash 3.2 needs
+# guarded expansion of empty arrays when nounset is active.
 app_state_values_paths=()
 if [[ -n "${NIX_ME_APP_STATE_VALUES:-}" ]]; then
   IFS=':' read -r -a app_state_values_paths <<<"$NIX_ME_APP_STATE_VALUES"
@@ -987,7 +989,7 @@ elif [[ "$legacy_app_state_fixture" != "true" && -n "$app_state_engine" ]]; then
     [[ -n "$recipe_path" ]] && status_args+=(--recipe "$recipe_path")
   done
   value_file_count=0
-  for values_path in "${app_state_values_paths[@]}"; do
+  for values_path in ${app_state_values_paths[@]+"${app_state_values_paths[@]}"}; do
     [[ -z "$values_path" ]] && continue
     if [[ -d "$values_path" ]]; then
       while IFS= read -r values_file; do
@@ -1083,7 +1085,7 @@ elif [[ -n "$app_state_engine" ]]; then
     [[ -n "$recipe_path" ]] && plan_args+=(--recipe "$recipe_path")
   done
   value_file_count=0
-  for values_path in "${app_state_values_paths[@]}"; do
+  for values_path in ${app_state_values_paths[@]+"${app_state_values_paths[@]}"}; do
     [[ -z "$values_path" ]] && continue
     if [[ -d "$values_path" ]]; then
       while IFS= read -r values_file; do

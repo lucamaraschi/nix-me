@@ -6,7 +6,7 @@ struct MachineDriftView: View {
     @State private var proposal: MachineDriftProposal?
     @State private var reviewError: String?
     @State private var isPreparing = false
-    @State private var confirmDiscard = false
+    @State private var confirmRestore = false
     @State private var destinationChoices: [String: String] = [:]
 
     private var items: [MachineDriftItem] { store.machineDrift?.items ?? [] }
@@ -173,10 +173,10 @@ struct MachineDriftView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Menu("Other Action") {
-                            Button("Discard Selected Mac Changes…", role: .destructive) { confirmDiscard = true }
-                                .disabled(!selection.allSatisfy(\.canRestore))
-                        }.fixedSize().disabled(busy)
+                        Button("Restore on This Mac…", role: .destructive) { confirmRestore = true }
+                            .buttonStyle(OxideButtonStyle(variant: .destructive))
+                            .help("Restore the selected items to match the configuration without editing the repository.")
+                            .disabled(busy || !selection.allSatisfy(\.canRestore))
                         Button(reviewed ? "Save to Configuration" : "Review Save") {
                             if reviewed { perform("keep") }
                             else { prepare { withAnimation { scroll.scrollTo("configuration-review", anchor: .top) } } }
@@ -189,8 +189,8 @@ struct MachineDriftView: View {
         .onChange(of: store.machineDrift?.token) { _, _ in selected = []; proposal = nil; reviewError = nil; destinationChoices = [:] }
         .onChange(of: selected) { _, _ in proposal = nil; reviewError = nil }
         .onChange(of: destinationChoices) { _, _ in proposal = nil; reviewError = nil }
-        .confirmationDialog("Discard these Mac changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard Selected Changes", role: .destructive) { perform("restore") }
+        .confirmationDialog("Restore selected items on this Mac?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            Button("Restore Selected Items", role: .destructive) { perform("restore") }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("CONFIGURATION → MAC\n\n" + selection.map(\.restoreEffect).joined(separator: "\n")
