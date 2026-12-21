@@ -20,3 +20,21 @@ checkout at `~/settings-provenance-fixture`, an installed Rectangle, and the
 locally built Nix Me bundle at `~/Applications/Nix Me.app`, then run
 `NIX_ME_DISPOSABLE_SETTINGS_VM=provenance-vm bash tests/vm/test-app-settings-provenance.sh`.
 The script sets fixture values and must not run on an everyday Mac.
+
+## Changes: Selective Save and Restore
+
+Tested a fresh Tart guest with the same macOS release, Rectangle version, and
+ordered manifest. The native Changes > App Settings view initially reported
+three differences: Gaps (12 vs. 5, machine), Hide menu bar icon (Yes vs. No,
+work profile), and Top snap margin (unset vs. 8, shared).
+
+- Save Selected wrote only Gaps (12) to the machine settings file. There were
+  two remaining differences, and no preferences or Git index entries changed.
+- Restore Selected previewed only Hide menu bar icon (Yes to No). It restored
+  that value without altering the repository. The shared Top snap margin was
+  still listed as restore-only, and the unrelated fixture key stayed intact.
+
+After running the base fixture, run `bash tests/vm/test-app-settings-changes.sh
+prepare` with the same disposable-guest guard. Run it with `saved` and then
+`restored` after the matching native actions to verify the file and preferences.
+No system generation was applied and no non-disposable host was targeted.

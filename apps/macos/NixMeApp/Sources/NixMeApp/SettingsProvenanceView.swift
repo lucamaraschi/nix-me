@@ -18,12 +18,12 @@ struct AppSettingsProvenanceProperty: Decodable, Identifiable {
 }
 
 struct AppSettingsContribution: Decodable {
-    let value: String
+    let value: String?
     let source: AppSettingsContributionSource
-    var displayValue: String { AppSettingsProperty.formatValue(value) }
+    var displayValue: String { value.map(AppSettingsProperty.formatValue) ?? "Private value hidden" }
 }
 
-struct AppSettingsContributionSource: Decodable {
+struct AppSettingsContributionSource: Codable {
     let path: String
     let label: String
     let scope: String

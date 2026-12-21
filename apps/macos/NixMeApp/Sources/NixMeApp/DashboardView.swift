@@ -228,14 +228,14 @@ struct DashboardView: View {
                     store.selectedSection = .projects
                 },
                 openConfigurationChanges: {
-                    store.reviewingMachineDrift = false
+                    store.changesSection = .repository
                     store.selectedSection = .configurationChanges
                 },
                 drift: store.machineDrift,
                 isScanningDrift: store.isScanningDrift,
                 driftError: store.machineDriftError,
                 reviewDrift: {
-                    store.reviewingMachineDrift = true
+                    store.changesSection = .machine
                     store.selectedSection = .configurationChanges
                 },
                 isApplying: store.isApplying
@@ -294,21 +294,26 @@ struct DashboardView: View {
             SoftwareView(snapshot: snapshot, scope: $softwareScope, loadDetails: store.packageDetails)
         case .configurationChanges:
             VStack(spacing: 0) {
-                Picker("Changes to review", selection: $store.reviewingMachineDrift) {
-                    Text("Repository → Mac").tag(false)
-                    Text("Machine Drift").tag(true)
+                Picker("Changes to review", selection: $store.changesSection) {
+                    ForEach(ChangesSection.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
                 }.pickerStyle(.segmented).padding(16)
-                if store.reviewingMachineDrift {
+                switch store.changesSection {
+                case .machine:
                     MachineDriftView(store: store)
-                } else {
+                case .appSettings:
+                    SettingsDriftView(store: store, hostname: snapshot.host.hostname)
+                        .id(snapshot.configuration.path + ":" + snapshot.host.hostname)
+                case .repository:
                     ConfigurationChangesView(
-                snapshot: snapshot,
-                isApplying: store.isApplying,
-                applyOperation: store.applyOperation,
-                loadDetails: store.packageDetails,
-                applyConfiguration: { showingApplyConfirmation = true },
-                retryApply: { Task { await store.applyConfiguration() } },
-                dismissApplyOperation: store.dismissApplyOperation,
+                        snapshot: snapshot,
+                        isApplying: store.isApplying,
+                        applyOperation: store.applyOperation,
+                        loadDetails: store.packageDetails,
+                        applyConfiguration: { showingApplyConfirmation = true },
+                        retryApply: { Task { await store.applyConfiguration() } },
+                        dismissApplyOperation: store.dismissApplyOperation,
                         copyApplyDiagnostics: store.copyApplyDiagnostics
                     ).disabled(store.isReconciling || store.isScanningDrift)
                 }
