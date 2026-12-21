@@ -6,10 +6,12 @@ struct SettingsPropertyComparisonView: View {
     var settings: [AppStateExportableSetting] = []
     @Binding var selection: Set<String>
     var canSelect: Bool
+    var againstEffective = false
+    var revealFile: ((String) -> Void)?
     @State private var showUnchanged = false
 
     private var changed: [AppSettingsProperty] {
-        comparison.properties.filter { $0.canSave || $0.status == .missingLocally }
+        comparison.properties.filter(\.isDifference)
     }
 
     private var unchanged: [AppSettingsProperty] {
@@ -28,7 +30,9 @@ struct SettingsPropertyComparisonView: View {
                         Button("Clear") { selection = [] }.buttonStyle(.link).disabled(!canSelect)
                     }
                 }
-                Text("Select preferences to save from this Mac or restore from this saved copy. Only supported scalar preferences can be restored.")
+                Text(againstEffective
+                     ? "Save writes the selected values to your chosen file. Restore uses the effective value, which can come from any active layer."
+                     : "Select preferences to save from this Mac or restore from this saved copy. Only supported scalar preferences can be restored.")
                     .font(.callout).foregroundStyle(.secondary)
                 groupedPreferences(changed)
             }
@@ -40,7 +44,10 @@ struct SettingsPropertyComparisonView: View {
             }
             let kept = comparison.preservedCount + comparison.properties.filter { $0.status == .preserved }.count
             if kept > 0 {
-                Label("\(kept) other saved \(kept == 1 ? "preference stays" : "preferences stay") untouched.", systemImage: "checkmark.shield")
+                Label(againstEffective
+                      ? "\(kept) configured \(kept == 1 ? "preference could" : "preferences could") not be compared."
+                      : "\(kept) other saved \(kept == 1 ? "preference stays" : "preferences stay") untouched.",
+                      systemImage: "checkmark.shield")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -99,8 +106,20 @@ struct SettingsPropertyComparisonView: View {
                 }
                 HStack(alignment: .top, spacing: 16) {
                     preferenceValue("This Mac", value: property.displayValue)
-                    preferenceValue("Saved copy", value: property.savedDisplayValue
-                        ?? (property.status == .notSaved ? "Not saved here" : (property.status == .matching ? property.displayValue : "Not available for preview")))
+                    preferenceValue(againstEffective ? "Effective configuration" : "Saved copy", value: property.savedDisplayValue
+                        ?? (property.status == .notSaved ? (againstEffective ? "Not configured" : "Not saved here")
+                            : (property.status == .matching ? property.displayValue : "Not available for preview")))
+                }
+                if againstEffective, let source = property.effectiveSource {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(source.label).oxideLabel(color: OxidePalette.green)
+                        Button(source.path, systemImage: "doc.text") { revealFile?(source.path) }
+                            .buttonStyle(.link).font(.caption.monospaced()).help("Reveal source file in Finder")
+                    }
+                }
+                if againstEffective && property.isDifference && property.canSaveToDestination == false && property.status != .missingLocally {
+                    Text("This value is already saved to the selected file. Another layer supplies the effective value.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

@@ -21,7 +21,7 @@ struct ApplyOperationState: Equatable {
 @MainActor
 final class DashboardStore: ObservableObject {
     @Published var selectedSection: DashboardSection = .overview
-    @Published var reviewingMachineDrift = false
+    @Published var changesSection = ChangesSection.repository
     @Published private(set) var snapshot: ManagementSnapshot?
     @Published private(set) var setupStatus: ConfigurationSetupStatus?
     @Published private(set) var configurationGraph: ConfigurationGraph?
@@ -345,7 +345,7 @@ final class DashboardStore: ObservableObject {
     func applyConfiguration() async {
         guard !isApplying, !isUpdating, !isLoading, !isReconciling, !isScanningDrift, let snapshot else { return }
         selectedSection = .configurationChanges
-        reviewingMachineDrift = false
+        changesSection = .repository
         isApplying = true
         updateNotice = nil
         updateNoticeDetails = nil
@@ -521,6 +521,61 @@ final class DashboardStore: ObservableObject {
         guard let snapshot, let client else { throw ManagementAPIError.configurationNotFound }
         return try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
             .effectiveSettings(appId: appId, hostname: snapshot.host.hostname)
+    }
+
+    func reviewSettingsDrift(
+        application: AppStateSettingsApplication, target: AppSettingsTarget, approve: Bool
+    ) async throws -> AppSettingsCaptureResponse {
+        guard !settingsDriftActionBlocked, let snapshot, let client, target.hostname == snapshot.host.hostname else {
+            throw ManagementAPIError.invalidResponse("Wait for the current operation to finish, then check again.")
+        }
+        isCapturingSettings = true
+        defer { isCapturingSettings = false }
+        if approve {
+            settingsReadApprovals.grant(application, checkout: client.configurationDirectory.path, hostname: target.hostname)
+        }
+        return try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
+            .previewSettings(
+                appId: application.id, scope: target.scope, profile: target.scope == .profile ? target.profile : nil,
+                hostname: target.hostname, confirmReviewedText: approvedSettingsAppIDs.contains(application.id),
+                againstEffective: true
+            )
+    }
+
+    var settingsDriftActionBlocked: Bool {
+        isCapturingSettings || isComparingSettings || isLoading || isApplying || isUpdating ||
+        isReconciling || isScanningDrift
+    }
+
+    func reconcileSettingsDrift(
+        _ selection: SettingsDriftSelection, restoring: Bool
+    ) async throws -> String {
+        guard !settingsDriftActionBlocked, let client, snapshot?.host.hostname == selection.target.hostname else {
+            throw ManagementAPIError.invalidResponse("Wait for the current operation to finish, then check again.")
+        }
+        isCapturingSettings = true
+        defer { isCapturingSettings = false }
+        let action = ManagementActionClient(configurationDirectory: client.configurationDirectory)
+        let target = selection.target
+        let profile = target.scope == .profile ? target.profile : nil
+        let approved = approvedSettingsAppIDs.contains(selection.appId)
+        if restoring {
+            let response = try await action.restoreSettings(
+                appId: selection.appId, scope: target.scope, profile: profile, hostname: target.hostname,
+                confirmReviewedText: approved, reviewToken: selection.token, selectedPaths: selection.paths,
+                againstEffective: true
+            )
+            return response.dryRun ? "Dry run. No preferences were changed." :
+                "Restored \(response.restoredCount) on this Mac. The repository was not changed."
+        }
+        let response = try await action.saveSettings(
+            appId: selection.appId, scope: target.scope, profile: profile, hostname: target.hostname,
+            confirmReviewedText: approved, reviewToken: selection.token, selectedPaths: selection.paths,
+            againstEffective: true
+        )
+        isCapturingSettings = false
+        await refresh()
+        return response.message + ". Nothing was committed or pushed."
     }
 
     func previewAppSettings(

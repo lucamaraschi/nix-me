@@ -300,7 +300,21 @@ git -C "$SETTINGS_REPO" add config/app-state/shared/settings.json \
 cat >"$TEMP_DIR/fake-nix-me-apps" <<'SH'
 #!/bin/bash
 if [[ "${1:-}" != "snapshot" ]]; then
-  exit 64
+  if [[ "$1" == "settings-provenance" && -n "${NIX_ME_TEST_PROVENANCE:-}" ]]; then
+    cat "$NIX_ME_TEST_PROVENANCE"
+    exit 0
+  elif [[ "$1" == "preferences-review" && -n "${NIX_ME_TEST_PROVENANCE:-}" ]]; then
+    jq -c '[.saved | to_entries[] | select(.key == "gapSize" or .key == "launchOnLogin") |
+      {path:[.key], savedValue:.value, canRestore:true, matching:false, domain:"com.knollsoft.Rectangle",
+       host:"any", type:(if .key == "gapSize" then "float" else "bool" end)}] | {version:1,properties:.}'
+    exit 0
+  elif [[ "$1" == "preferences-restore" && -n "${NIX_ME_TEST_PROVENANCE:-}" ]]; then
+    jq -c 'if length == 1 and .[0].path == ["launchOnLogin"] and .[0].savedValue == false
+      then {restoredCount:1} else error("unexpected restore") end'
+    exit $?
+  else
+    exit 64
+  fi
 fi
 if [[ -n "${NIX_ME_TEST_CAPTURE:-}" ]]; then
   cat "$NIX_ME_TEST_CAPTURE"
@@ -542,6 +556,45 @@ if settings_action settings-save <<<"$request" >"$TEMP_DIR/selective-unknown.jso
   exit 1
 fi
 jq -e '.error.code == "invalid_selection"' "$TEMP_DIR/selective-unknown.json" >/dev/null
+
+cat >"$TEMP_DIR/provenance.json" <<'JSON'
+{"schemaVersion":1,"enabled":true,"properties":[
+  {"path":"/gapSize","effective":{"value":"5","source":{"scope":"profile","profile":"work","label":"Profile: work","path":"config/app-state/profiles/work/settings.json"}},"inherited":[]},
+  {"path":"/launchOnLogin","effective":{"value":"false","source":{"scope":"shared","label":"All machines","path":"config/app-state/shared/settings.json"}},"inherited":[]}
+]}
+effective_action() {
+  NIX_ME_DESIRED_MANIFEST="$TEMP_DIR/effective-manifest.json" NIX_ME_TEST_PROVENANCE="$TEMP_DIR/provenance.json" \
+    NIX_ME_HOSTNAME=effective-host settings_action "$1"
+}
+effective_request='{"appId":"rectangle","scope":"machine"}'
+effective_action settings-drift-preview <<<"$effective_request" >"$TEMP_DIR/drift-preview.json"
+jq -e '.action == "settings-drift-preview" and .effectiveSettingsEnabled and
+  any(.comparison.properties[]; .path == "/gapSize" and .savedValue == "5" and .effectiveSource.profile == "work")' \
+  "$TEMP_DIR/drift-preview.json" >/dev/null
+request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/launchOnLogin"]}' "$TEMP_DIR/drift-preview.json")"
+effective_action settings-drift-restore <<<"$request" | jq -e '.restoredCount == 1' >/dev/null
+test ! -e "$SETTINGS_REPO/config/app-state/machines/effective-host/settings.json"
+jq '.properties[1].effective.value = "true"' "$TEMP_DIR/provenance.json" >"$TEMP_DIR/provenance-next.json"
+mv "$TEMP_DIR/provenance-next.json" "$TEMP_DIR/provenance.json"
+if effective_action settings-drift-restore <<<"$request" >"$TEMP_DIR/drift-stale.json"; then
+  echo "Restore accepted an effective configuration that changed after review" >&2
+  exit 1
+fi
+jq -e '.error.code == "review_outdated"' "$TEMP_DIR/drift-stale.json" >/dev/null
+effective_action settings-drift-preview <<<"$effective_request" >"$TEMP_DIR/drift-preview.json"
+request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/gapSize"]}' "$TEMP_DIR/drift-preview.json")"
+effective_action settings-drift-save <<<"$request" | jq -e '.written' >/dev/null
+jq -e '.rectangle == {gapSize:12}' "$SETTINGS_REPO/config/app-state/machines/effective-host/settings.json" >/dev/null
+effective_action settings-drift-preview <<<"$effective_request" | jq -e '
+  any(.comparison.properties[]; .path == "/gapSize" and .status == "different" and .canSaveToDestination == false)
+' >/dev/null
+jq '.properties[0].effective.value = null | .enabled = false' "$TEMP_DIR/provenance.json" >"$TEMP_DIR/provenance-next.json"
+mv "$TEMP_DIR/provenance-next.json" "$TEMP_DIR/provenance.json"
+effective_action settings-drift-preview <<<"$effective_request" | jq -e '
+  (.effectiveSettingsEnabled | not) and
+  any(.comparison.properties[]; .path == "/gapSize" and .status == "preserved" and .savedValue == null) and
+  all(.comparison.properties[]; .canRestore == false)
+' >/dev/null
 
 if printf '%s\n' '{"appId":"rectangle","scope":"profile","profile":"../unsafe"}' | \
   NIX_ME_CONFIG_DIR="$SETTINGS_REPO" \

@@ -177,6 +177,7 @@ struct AppSettingsCaptureResponse: Codable {
     let reviewToken: String?
     let comparison: AppSettingsComparison?
     let supportsPropertySelection: Bool?
+    let effectiveSettingsEnabled: Bool?
 }
 
 struct AppSettingsRestoreResponse: Decodable {
@@ -199,7 +200,7 @@ enum AppSettingsCaptureError: LocalizedError {
 struct AppSettingsComparison: Codable {
     let properties: [AppSettingsProperty]
     let preservedCount: Int
-    var differenceCount: Int { properties.filter { $0.canSave || $0.status == .missingLocally }.count }
+    var differenceCount: Int { properties.filter(\.isDifference).count }
 
     func allows(_ paths: [String], restoring: Bool) -> Bool {
         let selection = Set(paths)
@@ -227,7 +228,10 @@ struct AppSettingsProperty: Codable, Identifiable {
     let status: Status
     var savedValue: String? = nil
     var canRestore: Bool? = nil
-    var canSave: Bool { status == .notSaved || status == .different }
+    var effectiveSource: AppSettingsContributionSource? = nil
+    var canSaveToDestination: Bool? = nil
+    var isDifference: Bool { [.notSaved, .different, .missingLocally].contains(status) }
+    var canSave: Bool { (status == .notSaved || status == .different) && canSaveToDestination != false }
     var id: String { path }
 }
 
@@ -257,6 +261,7 @@ struct AppSettingsSkippedEntry: Codable, Identifiable {
     let kind: String
     let bind: String?
     let reason: String
+    var code: String? = nil
 
     var id: String { "\(kind):\(bind ?? "none"):\(reason)" }
 }
@@ -819,10 +824,11 @@ struct ManagementActionClient {
         scope: AppSettingsScope,
         profile: String?,
         hostname: String,
-        confirmReviewedText: Bool
+        confirmReviewedText: Bool,
+        againstEffective: Bool = false
     ) async throws -> AppSettingsCaptureResponse {
         try await runSettings(
-            command: "settings-preview",
+            command: againstEffective ? "settings-drift-preview" : "settings-preview",
             appId: appId,
             scope: scope,
             profile: profile,
@@ -851,10 +857,11 @@ struct ManagementActionClient {
         hostname: String,
         confirmReviewedText: Bool,
         reviewToken: String,
-        selectedPaths: [String]? = nil
+        selectedPaths: [String]? = nil,
+        againstEffective: Bool = false
     ) async throws -> AppSettingsCaptureResponse {
         try await runSettings(
-            command: "settings-save",
+            command: againstEffective ? "settings-drift-save" : "settings-save",
             appId: appId,
             scope: scope,
             profile: profile,
@@ -867,10 +874,11 @@ struct ManagementActionClient {
 
     func restoreSettings(
         appId: String, scope: AppSettingsScope, profile: String?, hostname: String,
-        confirmReviewedText: Bool, reviewToken: String, selectedPaths: [String]
+        confirmReviewedText: Bool, reviewToken: String, selectedPaths: [String],
+        againstEffective: Bool = false
     ) async throws -> AppSettingsRestoreResponse {
         try await runSettings(
-            command: "settings-restore", appId: appId, scope: scope, profile: profile,
+            command: againstEffective ? "settings-drift-restore" : "settings-restore", appId: appId, scope: scope, profile: profile,
             hostname: hostname, confirmReviewedText: confirmReviewedText,
             reviewToken: reviewToken, selectedPaths: selectedPaths
         )

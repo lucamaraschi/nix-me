@@ -45,6 +45,18 @@ contributions. Sources carry their scope, profile when applicable, and file
 path. This is read-only and independent of the selected save destination; it
 does not inspect the app or claim that the values are already applied. Whole-file
 text and private values are not returned.
+
+Changes uses `settings-drift-preview` to compare live settings against those
+effective values, not against the selected save destination. Each differing
+property can expose its winning `effectiveSource` and whether it can be saved
+to the selected destination. Submit the same destination, the preview's
+`reviewToken`, and the selected paths to `settings-drift-save` or
+`settings-drift-restore`. Both reject stale reviews. Save only writes the
+selected values to the destination. A fresh preview still shows drift when
+another source wins and identifies the value already saved to that destination.
+Restore requires the harness to be enabled and writes only the selected,
+restorable effective values to this Mac, without changing configuration files.
+
 Comparison results are session-local and cleared
 when refreshing or changing destination. Git status is last-known upstream data,
 not evidence of a network fetch or successful publishing.

@@ -3,6 +3,26 @@ import XCTest
 @testable import NixMeApp
 
 final class SettingsComparisonTests: XCTestCase {
+    func testChangesSelectionBindsReviewToTargetAndEffectiveRestore() throws {
+        let fixture = #"""
+            {"schemaVersion":1,"action":"settings-drift-preview","success":true,"appId":"rectangle",
+             "scope":"machine","destination":"config/app-state/machines/mac/settings.json",
+             "changed":true,"written":false,"tracked":true,"preview":"{}","redaction":{"policy":"default_closed","count":0,"items":[]},
+             "captured":[],"skipped":[],"message":"Reviewed","reviewToken":"review","supportsPropertySelection":true,
+             "effectiveSettingsEnabled":true,"comparison":{"preservedCount":0,"properties":[
+               {"path":"/gapSize","status":"different","currentValue":"12","savedValue":"5","canRestore":true,
+                "canSaveToDestination":false,"effectiveSource":{"label":"Profile: work","path":"config/app-state/profiles/work/settings.json","scope":"profile","profile":"work"}}
+             ]}}
+            """#
+        let review = try JSONDecoder().decode(AppSettingsCaptureResponse.self, from: Data(fixture.utf8))
+        XCTAssertEqual(review.comparison?.differenceCount, 1)
+        XCTAssertNil(SettingsDriftSelection(review: review, target: target(.machine), paths: ["/gapSize"], restoring: false))
+        XCTAssertNil(SettingsDriftSelection(review: review, target: target(.shared), paths: ["/gapSize"], restoring: true))
+        let restore = SettingsDriftSelection(review: review, target: target(.machine), paths: ["/gapSize"], restoring: true)
+        XCTAssertEqual(restore?.token, "review")
+        XCTAssertEqual(restore?.properties.first?.effectiveSource?.profile, "work")
+    }
+
     func testSaveAndRestoreAllowOnlyEligibleProperties() throws {
         let comparison = try JSONDecoder().decode(AppSettingsComparison.self, from: Data(
             #"""

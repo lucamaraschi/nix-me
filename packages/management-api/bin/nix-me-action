@@ -123,21 +123,26 @@ resolve_app_state_engine() {
 }
 
 run_settings_effective() {
-  local app_id hostname engine manifest recipe
-  local -a recipe_args
+  local app_id hostname engine
   if ! app_id="$(jq -er '.appId | strings | select(test("^[a-z0-9][a-z0-9-]*$"))')" ||
     [[ ! "$app_id" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
     jq -n '{schemaVersion:1,error:{code:"invalid_request",message:"Choose a valid app integration."}}'
     return 65
   fi
   hostname="${NIX_ME_HOSTNAME:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
-  if [[ ! "$hostname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    jq -n '{schemaVersion:1,error:{code:"invalid_configuration",message:"The hostname failed validation."}}'
-    return 78
-  fi
   if ! engine="$(resolve_app_state_engine)"; then
     jq -n '{schemaVersion:1,error:{code:"missing_dependency",message:"The app-state engine is unavailable."}}'
     return 69
+  fi
+  settings_effective "$app_id" "$hostname" "$engine"
+}
+
+settings_effective() {
+  local app_id="$1" hostname="$2" engine="$3" manifest recipe
+  local -a recipe_args
+  if [[ ! "$hostname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    jq -n '{schemaVersion:1,error:{code:"invalid_configuration",message:"The hostname failed validation."}}'
+    return 78
   fi
   if [[ -n "${NIX_ME_DESIRED_MANIFEST:-}" ]]; then
     manifest="$(jq -c '.appState' "$NIX_ME_DESIRED_MANIFEST" 2>/dev/null)" || manifest=null
@@ -166,6 +171,7 @@ run_settings_effective() {
 
 run_app_settings() {
   local mode="$1"
+  local baseline="${2:-saved}" effective=null expected refreshed_effective
   local payload app_id scope profile host_name relative_path destination engine confirm_reviewed_text
   local settings_temp_dir capture_file existing_file proposed_file captured_values capture_reason
   local changed preview tracked written message temporary review_token requested_token comparison
@@ -217,6 +223,17 @@ run_app_settings() {
   if [[ ! -d "$CONFIG_DIR/packages/app-state/recipes" ]]; then
     jq -n '{schemaVersion: 1, error: {code: "invalid_configuration", message: "The application recipe registry is missing"}}'
     return 78
+  fi
+  if [[ "$baseline" == "effective" ]]; then
+    if ! effective="$(settings_effective "$app_id" "$host_name" "$engine")"; then
+      printf '%s\n' "$effective"
+      return 4
+    fi
+    if ! jq -e '.schemaVersion == 1 and (.enabled | type == "boolean") and (.properties | type == "array")' \
+      >/dev/null 2>&1 <<<"$effective"; then
+      jq -n '{schemaVersion:1,error:{code:"provenance_unavailable",message:"The effective settings response is invalid."}}'
+      return 4
+    fi
   fi
 
   if ! settings_temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/nix-me-settings.XXXXXX")"; then
@@ -285,40 +302,53 @@ run_app_settings() {
   captured_values="$(jq -c '.values' "$capture_file")"
   selected_paths="$(jq -c '.selectedPaths' <<<"$payload")"
   requested_token="$(jq -r '.reviewToken // empty' <<<"$payload")"
+  if [[ "$baseline" == "effective" && "$mode" != "preview" && "$selected_paths" == "null" ]]; then
+    jq -n '{schemaVersion:1,error:{code:"invalid_selection",message:"Select the preferences to change first."}}'
+    return 65
+  fi
   if [[ ( "$selected_paths" != "null" || "$mode" == "restore" ) && -z "$requested_token" ]]; then
     jq -n '{schemaVersion: 1, error: {code: "review_required", message: "Compare these preferences before using the selection."}}'
     return 65
   fi
+  expected="$(jq -c --arg app "$app_id" '.[$app] // {}' "$existing_file")" || return 65
+  if [[ "$baseline" == "effective" ]]; then
+    expected="$(jq -c '
+      def keys: split("/")[1:] | map(gsub("~1"; "/") | gsub("~0"; "~"));
+      reduce (.properties[] | select(.effective.value != null)) as $row
+        ({}; setpath(($row.path | keys); ($row.effective.value | fromjson)))
+    ' <<<"$effective")" || return 65
+  fi
   reviewed_preferences='[]'
-  if jq -e --arg app "$app_id" '.[$app] | type == "object" and length > 0' "$existing_file" >/dev/null; then
-    reviewed_preferences="$(jq -cn --arg app "$app_id" --slurpfile capture "$capture_file" --slurpfile saved "$existing_file" \
-      '{current: $capture[0].values[$app], saved: $saved[0][$app]}' \
+  if jq -e 'type == "object" and length > 0' <<<"$expected" >/dev/null; then
+    reviewed_preferences="$(jq -cn --arg app "$app_id" --slurpfile capture "$capture_file" --argjson expected "$expected" \
+      '{current: $capture[0].values[$app], saved: $expected}' \
       | "$engine" preferences-review --recipe "$CONFIG_DIR/packages/app-state/recipes" --app "$app_id" 2>/dev/null \
       | jq -ce 'select(.version == 1) | .properties | arrays')" || reviewed_preferences='[]'
   fi
   # Bind a GUI save to the exact reviewed capture and destination. Re-reading
   # preferences must not silently save values that changed after the preview.
-  review_token="$(jq -Scn --arg destination "$relative_path" --arg appId "$app_id" --argjson captured "$captured_values" \
-    --argjson reviewed "$reviewed_preferences" \
-    --slurpfile existing "$existing_file" '[$destination, $captured, $existing[0][$appId], $reviewed]' | shasum -a 256 | cut -d ' ' -f 1)"
+  review_token="$(jq -Scn --arg destination "$destination" --arg host "$host_name" --arg appId "$app_id" --argjson captured "$captured_values" \
+    --argjson reviewed "$reviewed_preferences" --argjson effective "$effective" \
+    --slurpfile existing "$existing_file" '[$destination, $host, $captured, $existing[0][$appId], $reviewed, $effective]' | shasum -a 256 | cut -d ' ' -f 1)"
   if [[ ! "$review_token" =~ ^[a-f0-9]{64}$ ]]; then
     jq -n '{schemaVersion: 1, error: {code: "review_failed", message: "Could not fingerprint the settings comparison; nothing was written."}}'
     return 5
   fi
   if [[ "$mode" != "preview" && -n "$requested_token" && "$requested_token" != "$review_token" ]]; then
-    jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "Preferences or the saved copy changed since your comparison. Compare again; nothing was written."}}'
+    jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "Preferences or the configuration changed since your comparison. Check again; nothing was written."}}'
     return 65
   fi
   # Saved values can be displayed only when the engine verifies their recipe and redaction policy.
   comparison="$(jq -cn --arg appId "$app_id" --argjson captured "$captured_values" --slurpfile existing "$existing_file" \
-    --argjson reviewed "$reviewed_preferences" --argjson selection "$selected_paths" --arg mode "$mode" '
+    --argjson reviewed "$reviewed_preferences" --argjson selection "$selected_paths" --arg mode "$mode" \
+    --argjson effective "$effective" --argjson expected "$expected" '
     def leaves($p):
       if type == "object" and length > 0 then
         to_entries[] | .key as $key | .value | leaves($p + [$key])
       else $p end;
     ($captured[$appId]) as $current |
-    ($existing[0][$appId] // {}) as $saved |
-    ($saved * $current) as $merged |
+    ($existing[0][$appId] // {}) as $destination |
+    ($destination * $current) as $merged |
     def present($root; $path):
       reduce $path[] as $key ({found: true, value: $root};
         if .found and (.value | type) == "object" and (.value | has($key))
@@ -328,25 +358,30 @@ run_app_settings() {
     [ $paths[] as $path |
       (first($reviewed[] | select(.path == $path)) // {}) as $owned |
       (present($current; $path)) as $present |
+      (if $effective == null then null else first($effective.properties[] | select(.path == ($path | pointer))) // null end) as $source |
       {
         path: ($path | pointer),
         keys: $path,
         currentValue: (if $present then ($current | getpath($path) | tojson) else "Not set" end),
-        savedValue: (if $owned == {} then null else ($owned.savedValue | tojson) end),
-        canRestore: ($owned.canRestore // false),
-        status: (if $present | not then "missingLocally"
-          elif (present($saved; $path) | not) then "notSaved"
-          elif $owned.matching == true or ($saved | getpath($path)) == ($current | getpath($path)) then "matching"
-          elif ($saved | getpath($path)) == ($merged | getpath($path)) then "preserved" else "different" end)
+        savedValue: (if $source != null then $source.effective.value elif $owned == {} then null else ($owned.savedValue | tojson) end),
+        canRestore: (($owned.canRestore // false) and ($effective == null or $effective.enabled)),
+        effectiveSource: $source.effective.source,
+        canSaveToDestination: (if $effective == null then null else
+          ($present and ((present($destination; $path) | not) or ($destination | getpath($path)) != ($merged | getpath($path)))) end),
+        status: (if $source != null and $source.effective.value == null then "preserved"
+          elif $present | not then "missingLocally"
+          elif (present($expected; $path) | not) then "notSaved"
+          elif $owned.matching == true or ($expected | getpath($path)) == ($current | getpath($path)) then "matching"
+          elif $effective == null and ($expected | getpath($path)) == ($merged | getpath($path)) then "preserved" else "different" end)
       } ] as $rows |
-    ($rows | map(select(.status == "different" or .status == "notSaved"))) as $saveable |
+    ($rows | map(select((.status == "different" or .status == "notSaved") and .canSaveToDestination != false))) as $saveable |
     ($rows | map(select(.canRestore))) as $restorable |
     (if $mode == "restore" then $restorable else $saveable end | map(select(.path as $p | $selection == null or ($selection | index($p)) != null))) as $selected |
     if $selection != null and ($selection | length) != ($selected | length) then error("Selection includes unsupported properties") else
       {
         comparison: {
           properties: ($rows | map(del(.keys))),
-          preservedCount: ([$saved | leaves([]) | select(length > 0) | select(. as $path |
+          preservedCount: ([$expected | leaves([]) | select(length > 0) | select(. as $path |
             (present($current; $path) | not) and all($reviewed[]; .path != $path))] | length)
         },
         selected: $selected,
@@ -360,6 +395,12 @@ run_app_settings() {
     return 65
   }
   if [[ "$mode" != "preview" && -n "$requested_token" ]]; then
+    if [[ "$baseline" == "effective" ]] &&
+      { ! refreshed_effective="$(settings_effective "$app_id" "$host_name" "$engine")" ||
+        [[ "$refreshed_effective" != "$effective" ]]; }; then
+      jq -n '{schemaVersion:1,error:{code:"review_outdated",message:"The effective settings changed while checking. Check again; nothing was written."}}'
+      return 65
+    fi
     # Do not write an older snapshot over a file edited while the action was running.
     if [[ "$destination_existed" == "true" ]]; then
       if ! jq -e --slurpfile existing "$existing_file" '. == $existing[0]' "$destination" >/dev/null 2>&1; then
@@ -392,7 +433,7 @@ run_app_settings() {
       '{schemaVersion: 1, success: true, restoredCount: $result.restoredCount, dryRun: $dryRun}'
     return
   fi
-  if jq -e --arg app "$app_id" '.values[$app] == {}' "$capture_file" >/dev/null &&
+  if [[ "$baseline" != "effective" ]] && jq -e --arg app "$app_id" '.values[$app] == {}' "$capture_file" >/dev/null &&
     ! jq -e 'any(.comparison.properties[]; .canRestore)' <<<"$comparison" >/dev/null; then
     jq -n '{schemaVersion: 1, error: {code: "no_preferences", message: "No supported preferences have been saved by this app yet. Use the app and customize its settings, then check again. Existing repository settings were not changed."}}'
     return 4
@@ -453,7 +494,7 @@ run_app_settings() {
   fi
 
   jq -n \
-    --arg action "settings-$mode" \
+    --arg action "$action" \
     --arg appId "$app_id" \
     --arg scope "$scope" \
     --arg profile "$profile" \
@@ -462,6 +503,7 @@ run_app_settings() {
     --arg message "$message" \
     --arg reviewToken "$review_token" \
     --argjson comparison "$(jq -c '.comparison' <<<"$comparison")" \
+    --argjson effective "$effective" \
     --argjson changed "$changed" \
     --argjson written "$written" \
     --argjson tracked "$tracked" \
@@ -486,6 +528,7 @@ run_app_settings() {
       message: $message,
       reviewToken: $reviewToken,
       supportsPropertySelection: true,
+      effectiveSettingsEnabled: $effective.enabled,
       comparison: $comparison
     }'
 }
@@ -994,6 +1037,13 @@ if [[ "$action" == "settings-effective" ]]; then
   run_settings_effective
   exit $?
 fi
+
+case "$action" in
+  settings-drift-preview|settings-drift-save|settings-drift-restore)
+    run_app_settings "${action#settings-drift-}" effective
+    exit $?
+    ;;
+esac
 
 if [[ "$action" == "settings-save" ]]; then
   run_app_settings save

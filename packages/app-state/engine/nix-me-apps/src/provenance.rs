@@ -78,9 +78,7 @@ pub fn resolve(recipe: &Recipe, inputs: Inputs, checkout: &Path) -> Result<Value
                 .find(|p| at(&merged, p).is_some())?;
             let winner = files.iter().rposition(|app| at(app, key).is_some())?;
             let value = at(&merged, key)?;
-            if !safe(&property.display, value) || !safe(key, value) {
-                return None;
-            }
+            let visible = safe(&property.display, value) && safe(key, value);
             let inherited = files
                 .iter()
                 .enumerate()
@@ -100,8 +98,9 @@ pub fn resolve(recipe: &Recipe, inputs: Inputs, checkout: &Path) -> Result<Value
                 .collect::<Vec<_>>();
             Some(json!({
                 "path": pointer(&property.display),
-                "effective": contribution(value, &file_sources[winner]),
-                "inherited": inherited
+                "effective": if visible { contribution(value, &file_sources[winner]) }
+                    else { json!({"value":null,"source":file_sources[winner]}) },
+                "inherited": if visible { inherited } else { vec![] }
             }))
         })
         .collect::<Vec<_>>();
