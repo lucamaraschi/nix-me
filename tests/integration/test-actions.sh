@@ -498,6 +498,34 @@ jq -e '.written' "$TEMP_DIR/profile-save.json" >/dev/null
 jq -e '.rectangle.gapSize == 12' "$SETTINGS_REPO/config/app-state/profiles/work/settings.json" >/dev/null
 jq -e '.rectangle.empty.keep == 1 and (.rectangle | has("gapSize") | not)' "$SETTINGS_REPO/config/app-state/shared/settings.json" >/dev/null
 
+# A selective save takes exact JSON pointers from the reviewed capture, not
+# caller-supplied values. Existing siblings and unrelated apps stay untouched.
+printf '%s\n' '{"rectangle":{"gapSize":5,"launchOnLogin":false},"other":{"enabled":true}}' \
+  >"$SETTINGS_REPO/config/app-state/shared/settings.json"
+settings_action() {
+  NIX_ME_CONFIG_DIR="$SETTINGS_REPO" NIX_ME_APP_STATE_ENGINE="$TEMP_DIR/fake-nix-me-apps" \
+    NIX_ME_ACTION_DRY_RUN=0 /bin/bash "$REPO_DIR/packages/management-api/bin/nix-me-action" "$1"
+}
+settings_action settings-preview <<<"$settings_request" >"$TEMP_DIR/selective-preview.json"
+jq -e '.supportsPropertySelection and (.comparison.properties | length > 0)' "$TEMP_DIR/selective-preview.json" >/dev/null
+request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/gapSize"]}' "$TEMP_DIR/selective-preview.json")"
+settings_action settings-save <<<"$request" >"$TEMP_DIR/selective-save.json"
+jq -e '.written' "$TEMP_DIR/selective-save.json" >/dev/null
+jq -e '.rectangle == {gapSize:12,launchOnLogin:false} and .other.enabled' \
+  "$SETTINGS_REPO/config/app-state/shared/settings.json" >/dev/null
+if settings_action settings-save <<<"$request" >"$TEMP_DIR/selective-stale.json"; then
+  echo "Selective save accepted a stale review" >&2
+  exit 1
+fi
+jq -e '.error.code == "review_outdated"' "$TEMP_DIR/selective-stale.json" >/dev/null
+settings_action settings-preview <<<"$settings_request" >"$TEMP_DIR/selective-preview.json"
+request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/unknown"]}' "$TEMP_DIR/selective-preview.json")"
+if settings_action settings-save <<<"$request" >"$TEMP_DIR/selective-unknown.json"; then
+  echo "Selective save accepted an unreviewed property" >&2
+  exit 1
+fi
+jq -e '.error.code == "invalid_selection"' "$TEMP_DIR/selective-unknown.json" >/dev/null
+
 if printf '%s\n' '{"appId":"rectangle","scope":"profile","profile":"../unsafe"}' | \
   NIX_ME_CONFIG_DIR="$SETTINGS_REPO" \
   NIX_ME_APP_STATE_ENGINE="$TEMP_DIR/fake-nix-me-apps" \

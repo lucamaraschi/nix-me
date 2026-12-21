@@ -263,6 +263,7 @@ struct DashboardView: View {
                 appSettingsError: store.isComparingSettings ? nil : store.appSettingsError,
                 previewSettings: store.previewAppSettings,
                 saveSettings: store.saveAppSettings,
+                restoreSettings: store.restoreAppSettings,
                 clearSettingsError: store.clearAppSettingsError,
                 enableHarness: store.enableHarness,
                 applyConfiguration: { showingApplyConfirmation = true },
@@ -1010,7 +1011,8 @@ private struct HarnessStatusView: View {
     let harnessNotice: String?
     let appSettingsError: String?
     let previewSettings: (String, AppSettingsScope, String?, Bool) async -> AppSettingsCaptureResponse?
-    let saveSettings: (String, AppSettingsScope, String?) async -> AppSettingsCaptureResponse?
+    let saveSettings: (String, AppSettingsScope, String?, [String]) async -> AppSettingsCaptureResponse?
+    let restoreSettings: (String, AppSettingsScope, String?, [String]) async -> AppSettingsRestoreResponse?
     let clearSettingsError: () -> Void
     let enableHarness: () async -> Bool
     let applyConfiguration: () -> Void
@@ -1029,7 +1031,11 @@ private struct HarnessStatusView: View {
     let stopCheckingSettings: () -> Void
     let openOverview: () -> Void
 
-    private var capturePreview: AppSettingsCaptureResponse? { reviews[selectedApplicationID]?.response }
+    private var capturePreview: AppSettingsCaptureResponse? {
+        guard let response = reviews[selectedApplicationID]?.response, response.scope == selectedScope,
+              response.profile == (selectedScope == .profile ? selectedProfile : nil) else { return nil }
+        return response
+    }
     private var target: AppSettingsTarget {
         AppSettingsTarget(scope: selectedScope, profile: selectedProfile, hostname: hostname)
     }
@@ -1042,6 +1048,9 @@ private struct HarnessStatusView: View {
     @State private var draftScope = AppSettingsScope.machine
     @State private var draftProfile = ""
     @State private var pendingSettingsAction: String?
+    @State private var selectedProperties: Set<String> = []
+    @State private var restorePreview: SettingsRestorePreview?
+    @State private var settingsActionNotice: String?
     @State private var detailReadRequested = false
     @State private var showingInspectorDetails = false
     @State private var resolvingAccess: AppSettingsReadFailure?
@@ -1115,6 +1124,8 @@ private struct HarnessStatusView: View {
         }
         .onChange(of: selectedApplicationID) { _, value in
             clearSettingsError()
+            selectedProperties = []
+            settingsActionNotice = nil
             detailReadRequested = false
             showingInspectorDetails = false
             resolvingAccess = nil
@@ -1132,12 +1143,15 @@ private struct HarnessStatusView: View {
             }
         }
         .onChange(of: target) { _, _ in
+            selectedProperties = []
+            settingsActionNotice = nil
             clearSettingsError()
             detailReadRequested = false
             resolvingAccess = nil
             if selectedApplicationID.isEmpty { continueChecking() }
             else { previewSelectedAppIfNeeded() }
         }
+        .onChange(of: capturePreview?.reviewToken) { _, _ in selectedProperties = [] }
     }
 
     private var collectionSummary: some View {
@@ -1174,7 +1188,7 @@ private struct HarnessStatusView: View {
 
     private var collectionHeadline: String {
         let changed = installedApplications.filter { cardState($0).collection == .changes }.count
-        if changed > 0 { return "\(changed) \(changed == 1 ? "app has" : "apps have") changes to keep" }
+        if changed > 0 { return "\(changed) \(changed == 1 ? "app has" : "apps have") differences to review" }
         if comparisonProgress != nil { return "Finding your unsaved preferences" }
         let ready = installedApplications.filter { reviews[$0.id]?.phase == .ready }.count
         if ready > 0 { return "\(ready) \(ready == 1 ? "app is" : "apps are") ready for a first save" }
@@ -1723,7 +1737,7 @@ private struct HarnessStatusView: View {
         HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("Save for").font(.callout).foregroundStyle(.secondary)
+                    Text("Saved copy for").font(.callout).foregroundStyle(.secondary)
                     Menu {
                         Button("This Mac (\(hostname))") { selectedScope = .machine }
                         Button("All machines") { selectedScope = .shared }
@@ -1741,18 +1755,35 @@ private struct HarnessStatusView: View {
                     }
                     .fixedSize().menuStyle(.borderlessButton).disabled(isCapturing)
                 }
-                Text("Local repository only. Nothing is uploaded.").font(.caption).foregroundStyle(.secondary)
+                Text("Save updates the repository. Restore updates this Mac.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if isCapturing {
                 ProgressView().controlSize(.small)
-                Text(pendingSettingsAction?.hasPrefix("Saving") == true ? "Saving…" : "Checking…")
+                Text(pendingSettingsAction ?? "Checking…")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if reviewPhase == .ready {
-                Button(target.isExported(application) ? "Save changes" : "Save settings", systemImage: "square.and.arrow.down") {
+            } else if let preview = capturePreview, let comparison = preview.comparison,
+                      preview.supportsPropertySelection == true, let token = preview.reviewToken,
+                      comparison.differenceCount > 0 {
+                Button("Restore Selected…", role: .destructive) {
+                    let reviewed = comparison.properties.filter { selectedProperties.contains($0.path) }
+                    restorePreview = SettingsRestorePreview(
+                        appId: application.id, scope: preview.scope, profile: preview.profile,
+                        token: token, paths: selectedProperties.sorted(),
+                        summary: reviewed.map {
+                            "\($0.displayName(settings: application.exportableSettings)): \($0.displayValue) → \($0.savedDisplayValue ?? "")"
+                        }.joined(separator: "\n")
+                    )
+                }
+                .buttonStyle(OxideButtonStyle(variant: .destructive))
+                .help("Restore only selected supported preferences from this saved copy, without editing the repository.")
+                .disabled(showingInspectorDetails || !comparison.allows(Array(selectedProperties), restoring: true))
+                Button("Save Selected", systemImage: "square.and.arrow.down") {
                     runSettingsAction(application, saving: true)
                 }
-                .buttonStyle(OxideButtonStyle(variant: .primary)).disabled(invalidProfileSelection)
+                .buttonStyle(OxideButtonStyle(variant: .primary))
+                .help("Save the selected values to the local repository without changing this Mac.")
+                .disabled(showingInspectorDetails || invalidProfileSelection || !comparison.allows(Array(selectedProperties), restoring: false))
             } else if readAccess(application).requiresApproval {
                 Button(readAccess(application).previewLabel, systemImage: readAccess(application).previewSymbol) {
                     runSettingsAction(application, saving: false)
@@ -1764,19 +1795,24 @@ private struct HarnessStatusView: View {
                     resolvingAccess = AppSettingsReadFailure(message: message)
                 }
                 .buttonStyle(OxideButtonStyle(variant: .primary))
-            } else if [.failed, .needsUpdate, .unreviewed].contains(reviewPhase) {
+            } else {
                 Button(reviewPhase == .failed ? "Try again" : "Check again", systemImage: "arrow.clockwise") {
                     runSettingsAction(application, saving: false)
                 }
                 .buttonStyle(OxideButtonStyle(variant: .primary)).disabled(invalidProfileSelection)
-            } else {
-                Button("Back to apps", systemImage: "checkmark") { selectedApplicationID = "" }
-                    .buttonStyle(OxideButtonStyle(variant: .primary))
             }
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(OxidePalette.panel)
+        .alert(item: $restorePreview) { review in
+            Alert(
+                title: Text("Restore these preferences on this Mac?"),
+                message: Text("From the saved copy for \(target.shortLabel). The repository will stay unchanged. Quit the app before restoring if it is running.\n\n" + review.summary),
+                primaryButton: .destructive(Text("Restore Selected")) { restoreSelectedSettings(review) },
+                secondaryButton: .cancel()
+            )
+        }
     }
 
     private func runSettingsAction(_ application: AppStateSettingsApplication, saving: Bool) {
@@ -1786,11 +1822,40 @@ private struct HarnessStatusView: View {
         Task {
             defer { pendingSettingsAction = nil }
             if saving {
-                _ = await saveSettings(application.id, scope, profile)
+                if let response = await saveSettings(application.id, scope, profile, selectedProperties.sorted()) {
+                    settingsActionNotice = response.message + ". Not committed or pushed."
+                    selectedProperties = []
+                }
             } else {
+                selectedProperties = []
+                settingsActionNotice = nil
                 _ = await previewSettings(application.id, scope, profile, readAccess(application).requiresApproval)
             }
         }
+    }
+
+    private func restoreSelectedSettings(_ review: SettingsRestorePreview) {
+        guard capturePreview?.reviewToken == review.token else { return }
+        pendingSettingsAction = "Restoring preferences…"
+        Task {
+            defer { pendingSettingsAction = nil }
+            if let result = await restoreSettings(review.appId, review.scope, review.profile, review.paths) {
+                settingsActionNotice = result.dryRun
+                    ? "No preferences changed (dry run)."
+                    : "Restored \(result.restoredCount) on this Mac. The repository is unchanged. Reopen the app if it still shows the old values."
+                selectedProperties = []
+            }
+        }
+    }
+
+    private struct SettingsRestorePreview: Identifiable {
+        let appId: String
+        let scope: AppSettingsScope
+        let profile: String?
+        let token: String
+        let paths: [String]
+        let summary: String
+        var id: String { token }
     }
 
     @ViewBuilder
@@ -1814,6 +1879,10 @@ private struct HarnessStatusView: View {
         if let application = selectedApplication, let review = reviews[application.id] {
             let summary = AppSettingsDetailSummary(application: application, target: target, review: review)
             VStack(alignment: .leading, spacing: 24) {
+                if let settingsActionNotice {
+                    Label(settingsActionNotice, systemImage: "checkmark.circle")
+                        .foregroundStyle(OxidePalette.green)
+                }
                 VStack(alignment: .leading, spacing: 10) {
                     if [.saved, .unchanged].contains(review.phase) {
                         Image(systemName: "checkmark.circle.fill").font(.system(size: 32)).foregroundStyle(OxidePalette.green)
@@ -1823,7 +1892,7 @@ private struct HarnessStatusView: View {
                 }
                 HStack(spacing: 14) {
                     settingsCopyCard("This Mac", value: "Current preferences", symbol: "laptopcomputer")
-                    Image(systemName: preview.changed && !preview.written ? "arrow.right" : "checkmark")
+                    Image(systemName: summary.review.differenceCount > 0 ? "arrow.left.arrow.right" : "checkmark")
                         .foregroundStyle(OxidePalette.green)
                     settingsCopyCard("Repository · \(target.shortLabel)", value: summary.repositoryStatus, symbol: "folder")
                 }
@@ -1836,7 +1905,12 @@ private struct HarnessStatusView: View {
                 }
                 if let comparison = preview.comparison {
                     SettingsPropertyComparisonView(comparison: comparison, written: preview.written,
-                        settings: application.exportableSettings)
+                        settings: application.exportableSettings,
+                        selection: $selectedProperties, canSelect: preview.supportsPropertySelection == true && !isCapturing)
+                    if preview.changed && preview.supportsPropertySelection != true {
+                        Label("Update the management API and check again to select preferences.", systemImage: "info.circle")
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Preferences in this preview").font(.headline)
                     Text(preview.preview)

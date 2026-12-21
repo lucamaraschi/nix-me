@@ -587,11 +587,15 @@ final class DashboardStore: ObservableObject {
     func saveAppSettings(
         appId: String,
         scope: AppSettingsScope,
-        profile: String?
+        profile: String?,
+        selectedPaths: [String]
     ) async -> AppSettingsCaptureResponse? {
-        guard !isCapturingSettings, !isComparingSettings, !isReconciling, !isScanningDrift, let snapshot else { return nil }
+        guard !isCapturingSettings, !isComparingSettings, !isLoading, !isApplying,
+              !isReconciling, !isScanningDrift, let snapshot else { return nil }
         guard let review = settingsReviews[appId]?.response,
               review.scope == scope, review.profile == profile,
+              review.supportsPropertySelection == true,
+              review.comparison?.allows(selectedPaths, restoring: false) == true,
               let reviewToken = review.reviewToken else {
             appSettingsError = "Compare these settings with the current management API before saving."
             return nil
@@ -608,12 +612,47 @@ final class DashboardStore: ObservableObject {
                 profile: profile,
                 hostname: snapshot.host.hostname,
                 confirmReviewedText: approvedSettingsAppIDs.contains(appId),
-                reviewToken: reviewToken
+                reviewToken: reviewToken,
+                selectedPaths: selectedPaths
             )
             harnessNotice = response.message
             isCapturingSettings = false
             await refresh(preservingSettingsReviews: true)
-            settingsReviews[appId] = AppSettingsReview(response: response, error: nil, checkedAt: Date())
+            _ = await previewAppSettings(appId: appId, scope: scope, profile: profile, confirmReviewedText: false)
+            return response
+        } catch {
+            isCapturingSettings = false
+            appSettingsError = appSettingsFailureMessage(error)
+            settingsReviews[appId] = AppSettingsReview(response: nil, error: appSettingsError, checkedAt: Date())
+            return nil
+        }
+    }
+
+    func restoreAppSettings(
+        appId: String, scope: AppSettingsScope, profile: String?, selectedPaths: [String]
+    ) async -> AppSettingsRestoreResponse? {
+        guard !isCapturingSettings, !isComparingSettings, !isLoading, !isApplying,
+              !isReconciling, !isScanningDrift, let snapshot else { return nil }
+        guard let review = settingsReviews[appId]?.response,
+              review.scope == scope, review.profile == profile, review.supportsPropertySelection == true,
+              review.comparison?.allows(selectedPaths, restoring: true) == true,
+              let reviewToken = review.reviewToken else {
+            appSettingsError = "Check these preferences again before restoring."
+            return nil
+        }
+        isCapturingSettings = true
+        appSettingsError = nil
+        do {
+            let managementClient = try client ?? ManagementAPIClient()
+            self.client = managementClient
+            let actionClient = ManagementActionClient(configurationDirectory: managementClient.configurationDirectory)
+            let response = try await actionClient.restoreSettings(
+                appId: appId, scope: scope, profile: profile, hostname: snapshot.host.hostname,
+                confirmReviewedText: approvedSettingsAppIDs.contains(appId),
+                reviewToken: reviewToken, selectedPaths: selectedPaths)
+            isCapturingSettings = false
+            guard response.success else { return nil }
+            _ = await previewAppSettings(appId: appId, scope: scope, profile: profile, confirmReviewedText: false)
             return response
         } catch {
             isCapturingSettings = false

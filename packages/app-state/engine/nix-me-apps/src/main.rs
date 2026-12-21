@@ -41,6 +41,10 @@ enum Command {
     Capture(CaptureArgs),
     /// Read current values owned by recipes without changing application state.
     Snapshot(SnapshotArgs),
+    /// Compare recipe-owned scalar preferences with a saved copy supplied on stdin.
+    PreferencesReview(PreferenceArgs),
+    /// Restore only the reviewed scalar preferences supplied on stdin.
+    PreferencesRestore(PreferenceArgs),
     /// Explicitly inspect or apply a versioned document migration.
     Migrate(MigrateArgs),
     /// Validate a recipe registry or compute its zero-click metric.
@@ -229,6 +233,16 @@ struct SnapshotArgs {
     json: bool,
 }
 
+#[derive(Args)]
+struct PreferenceArgs {
+    #[arg(long = "recipe", required = true)]
+    recipe: Vec<PathBuf>,
+    #[arg(long)]
+    app: String,
+    #[arg(long)]
+    dry_run: bool,
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code as u8),
@@ -272,6 +286,8 @@ fn run() -> std::result::Result<i32, (i32, anyhow::Error, bool)> {
             let json = args.json;
             run_snapshot(args).map_err(|e| (4, e, json))
         }
+        Command::PreferencesReview(args) => run_preferences(args, false).map_err(|e| (4, e, true)),
+        Command::PreferencesRestore(args) => run_preferences(args, true).map_err(|e| (4, e, true)),
         Command::Migrate(args) => {
             let json = args.json;
             run_migrate(args).map_err(|error| {
@@ -723,6 +739,39 @@ fn run_snapshot(args: SnapshotArgs) -> Result<i32> {
         },
     );
     emit_registry(&report, args.json)?;
+    Ok(0)
+}
+
+fn run_preferences(args: PreferenceArgs, restore: bool) -> Result<i32> {
+    #[cfg(not(target_os = "macos"))]
+    if restore {
+        anyhow::bail!("Preference restore is only supported on macOS");
+    }
+    let recipe = nix_me_apps::registry::load_registry(&args.recipe)?
+        .into_iter()
+        .find(|recipe| recipe.id == args.app)
+        .ok_or_else(|| anyhow!("Unknown application recipe"))?;
+    let mut runner = RealCommandRunner::default();
+    if !nix_me_apps::engine::recipe_is_installed(&recipe, &mut runner) {
+        anyhow::bail!("Application is not installed");
+    }
+    nix_me_apps::engine::verify_recipe_version(&recipe, &mut runner, false)?;
+    let mut prefs = platform_store();
+    if restore {
+        let selected: Vec<nix_me_apps::preference_review::RestoreProperty> =
+            serde_json::from_reader(io::stdin().lock())?;
+        nix_me_apps::preference_review::restore(&recipe, &selected, &mut prefs, args.dry_run)?;
+        println!("{}", serde_json::json!({"restoredCount": selected.len()}));
+    } else {
+        let input: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
+        let items = nix_me_apps::preference_review::review(
+            &recipe,
+            &input["current"],
+            &input["saved"],
+            &prefs,
+        );
+        println!("{}", serde_json::json!({"version": 1, "properties": items}));
+    }
     Ok(0)
 }
 

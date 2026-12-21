@@ -4,10 +4,12 @@ struct SettingsPropertyComparisonView: View {
     let comparison: AppSettingsComparison
     let written: Bool
     var settings: [AppStateExportableSetting] = []
+    @Binding var selection: Set<String>
+    var canSelect: Bool
     @State private var showUnchanged = false
 
     private var changed: [AppSettingsProperty] {
-        comparison.properties.filter { [.notSaved, .different].contains($0.status) }
+        comparison.properties.filter { $0.canSave || $0.status == .missingLocally }
     }
 
     private var unchanged: [AppSettingsProperty] {
@@ -18,11 +20,16 @@ struct SettingsPropertyComparisonView: View {
         VStack(alignment: .leading, spacing: 20) {
             if !changed.isEmpty {
                 HStack {
-                    Text(written ? "What you saved" : "What will be saved").font(.headline)
+                    Text(written ? "What you saved" : "Preferences that differ").font(.headline)
                     Spacer()
-                    Text("\(changed.count) \(changed.count == 1 ? "item" : "items")")
+                    Text("\(selection.count) selected · \(changed.count) different")
                         .font(.caption).foregroundStyle(.secondary)
+                    if !selection.isEmpty {
+                        Button("Clear") { selection = [] }.buttonStyle(.link).disabled(!canSelect)
+                    }
                 }
+                Text("Select preferences to save from this Mac or restore from this saved copy. Only supported scalar preferences can be restored.")
+                    .font(.callout).foregroundStyle(.secondary)
                 groupedPreferences(changed)
             }
             if !unchanged.isEmpty {
@@ -47,7 +54,17 @@ struct SettingsPropertyComparisonView: View {
                         .foregroundStyle(OxidePalette.green).padding(.horizontal, 16).padding(.vertical, 12)
                     ForEach(group.properties) { property in
                         Divider()
-                        preference(property).padding(16)
+                        HStack(alignment: .top, spacing: 12) {
+                            if !written && (property.canSave || property.canRestore == true) {
+                                Toggle(isOn: Binding(
+                                    get: { selection.contains(property.path) },
+                                    set: { if $0 { selection.insert(property.path) } else { selection.remove(property.path) } }
+                                )) { Text(property.displayName(settings: settings)) }
+                                    .labelsHidden().toggleStyle(.checkbox)
+                                    .disabled(!canSelect || (!selection.contains(property.path) && selection.count >= 100))
+                            }
+                            preference(property).frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(16)
                     }
                 }
                 .background(OxidePalette.panel)
@@ -72,31 +89,37 @@ struct SettingsPropertyComparisonView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(property.displayName(settings: settings)).font(.callout.weight(.medium))
-                            .help(property.path).textSelection(.enabled)
-                        if property.status == .different && !written {
-                            Text("Different from the saved copy").font(.caption).foregroundStyle(OxidePalette.amber)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if property.displayValue.count <= 80 && !property.displayValue.contains("\n") {
-                        Text(property.displayValue).font(.callout).textSelection(.enabled)
-                            .foregroundStyle(OxidePalette.primary).multilineTextAlignment(.trailing)
-                            .frame(maxWidth: 230, alignment: .trailing)
+                HStack {
+                    Text(property.displayName(settings: settings)).font(.callout.weight(.medium))
+                        .help(property.path).textSelection(.enabled)
+                    Spacer()
+                    if property.canSave != (property.canRestore == true), property.canSave || property.canRestore == true {
+                        Text(property.canSave ? "SAVE ONLY" : "RESTORE ONLY").oxideLabel()
                     }
                 }
-                if property.displayValue.count > 80 || property.displayValue.contains("\n") {
-                    ScrollView {
-                        Text(property.displayValue).font(.caption.monospaced()).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    }
-                    .frame(height: property.displayValue.count > 200 ? 160 : 70)
-                    .background(OxidePalette.background)
+                HStack(alignment: .top, spacing: 16) {
+                    preferenceValue("This Mac", value: property.displayValue)
+                    preferenceValue("Saved copy", value: property.savedDisplayValue
+                        ?? (property.status == .notSaved ? "Not saved here" : (property.status == .matching ? property.displayValue : "Not available for preview")))
                 }
             }
         }
+    }
+
+    private func preferenceValue(_ label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if value.count > 200 || value.contains("\n") {
+                ScrollView {
+                    Text(value).font(.caption.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 110)
+            } else {
+                Text(value).font(.callout).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10).background(OxidePalette.background)
     }
 }
 
@@ -116,7 +139,7 @@ struct SettingsOverviewCard: View {
                 Text(
                     reviews.isEmpty
                         ? "Check your apps for unsaved settings"
-                        : "\(summary.differentCount) reviewed apps have settings to save"
+                        : "\(summary.differentCount) apps have settings to review"
                 )
                 .font(.headline).foregroundStyle(summary.differentCount > 0 ? OxidePalette.amber : OxidePalette.primary)
                 Text("\(summary.exportedCount) of \(summary.supported.count) supported apps have a saved copy here")

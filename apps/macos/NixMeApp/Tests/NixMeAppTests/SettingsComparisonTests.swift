@@ -3,6 +3,26 @@ import XCTest
 @testable import NixMeApp
 
 final class SettingsComparisonTests: XCTestCase {
+    func testSaveAndRestoreAllowOnlyEligibleProperties() throws {
+        let comparison = try JSONDecoder().decode(AppSettingsComparison.self, from: Data(
+            #"""
+            {"properties":[
+              {"path":"/gapSize","currentValue":"12","savedValue":"5","canRestore":true,"status":"different"},
+              {"path":"/new","currentValue":"true","status":"notSaved"},
+              {"path":"/absent","currentValue":"Not set","savedValue":"false","canRestore":true,"status":"missingLocally"},
+              {"path":"/same","currentValue":"true","status":"matching"}],"preservedCount":0}
+            """#.utf8))
+        XCTAssertEqual(comparison.differenceCount, 3)
+        XCTAssertTrue(comparison.allows(["/gapSize", "/new"], restoring: false))
+        XCTAssertTrue(comparison.allows(["/gapSize", "/absent"], restoring: true))
+        XCTAssertFalse(comparison.allows(["/new"], restoring: true))
+        XCTAssertFalse(comparison.allows(["/absent"], restoring: false))
+        XCTAssertFalse(comparison.allows(["/same"], restoring: false))
+        XCTAssertFalse(comparison.allows(["/gapSize", "/gapSize"], restoring: true))
+        XCTAssertFalse(comparison.allows([], restoring: false))
+        XCTAssertEqual(comparison.properties[2].savedDisplayValue, "No")
+    }
+
     func testExportIsDestinationSpecificAndExcludesBuiltInDefaults() throws {
         let app = try application(sources: [
             ["scope": "builtIn", "label": "Defaults", "path": "packages/app-state/values/rectangle.yaml"],
@@ -181,7 +201,7 @@ final class SettingsComparisonTests: XCTestCase {
         XCTAssertEqual(firstSave.title, "Keep Rectangle the way you like it")
         XCTAssertTrue(firstSave.message.contains("All machines"))
         let update = AppSettingsDetailSummary(application: app, target: target(.machine), review: try review(changed: true))
-        XCTAssertEqual(update.repositoryStatus, "Changes to save")
+        XCTAssertEqual(update.repositoryStatus, "Differences to review")
         XCTAssertEqual(update.title, "Your preferences have changed")
     }
 

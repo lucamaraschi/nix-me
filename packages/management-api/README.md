@@ -14,15 +14,24 @@ commit, or push repository changes. Local evaluation and apply include newly
 created settings files before they are committed.
 
 Settings previews include `comparison.properties`: JSON Pointer paths, redacted
-`currentValue` JSON strings, and `notSaved`, `different`, `matching`, or `preserved` status
-against the selected destination only (not inherited values). Arrays and empty
-objects are atomic properties; an empty object cannot clear saved children under
-the merge contract and is marked `preserved`. `preservedCount` counts saved-only properties;
-these are not deleted or exposed in the preview. `preview` contains the redacted
-capture, not the merged destination, so unrelated saved secrets are never echoed.
-Clients should submit the returned `reviewToken` with `settings-save`. A changed
-capture or destination returns `review_outdated` without writing. The native app
-requires this token. Legacy CLI requests without a token remain supported.
+`currentValue` JSON strings, and `notSaved`, `different`, `matching`, `preserved`,
+or `missingLocally` status. This compares the chosen scope's exact
+`settings.json`, not its inherited or applied configuration. Arrays and empty
+objects are atomic properties; an empty object cannot clear saved children and
+is marked `preserved`. Saved scalar values are shown only when the engine can
+verify that the recipe owns the property and the value passes redaction.
+
+With `supportsPropertySelection: true`, submit `selectedPaths` and the
+`reviewToken` from the current preview to `settings-save` or
+`settings-restore`. Save takes only the selected values from this Mac.
+Restore requires each selected row to have `canRestore: true` and writes only
+those keys, verifies them, and attempts rollback on failure. Restore is limited
+to recipe-declared booleans, numbers, and strings in an unsandboxed app's own
+preference domain; no scripts, app restarts, or repository writes occur.
+Forced preferences and properties requiring recipe confirmation are not
+restorable. Neither action accepts caller-supplied values. Changes after
+review return `review_outdated` before writing; legacy CLI save requests
+without a selection remain supported.
 
 Configuration sources optionally include `propertyPaths` for JSON values files,
 without their values. Built-in defaults are not user exports. The native app
@@ -32,8 +41,9 @@ Comparison results are session-local and cleared
 when refreshing or changing destination. Git status is last-known upstream data,
 not evidence of a network fetch or successful publishing.
 
-An empty capture returns `no_preferences` only when every skipped entry is
-explicitly identified by the engine as `no_declared_values` or `file_missing`.
+An empty capture returns `no_preferences` when there is no restorable saved
+property and the engine identified the empty sources as `no_declared_values`
+or `file_missing` (manual steps do not count as a source).
 This is an informational state, not a successful comparison or permission to
 save. Unknown reasons and read failures retain `nothing_captured`. Neither path
 modifies saved settings, and clients must never infer that an unchecked app
@@ -50,7 +60,7 @@ converted into harness JSON. An empty list is an explicit non-exportable
 boundary, not an invitation for clients to inspect application data directly.
 Entries with `requiresConfirmation: true` are reviewed source files. Clients
 must obtain explicit approval before sending `confirmReviewedText: true` to
-`settings-preview` and must carry the same confirmation into `settings-save`.
+`settings-preview` and must carry the same confirmation into the action.
 
 `harness-enable` changes the per-machine `enabled` marker to `true` and reports
 that a configuration apply is required. It does not itself apply, stage, commit,
