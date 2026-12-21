@@ -794,7 +794,10 @@ fn run_provenance(args: ProvenanceArgs) -> Result<i32> {
         .find(|recipe| recipe.id == args.app)
         .ok_or_else(|| anyhow!("Unknown application recipe"))?;
     let inputs = serde_json::from_reader(io::stdin().lock())?;
-    println!("{}", nix_me_apps::provenance::resolve(&recipe, inputs, &args.checkout)?);
+    println!(
+        "{}",
+        nix_me_apps::provenance::resolve(&recipe, inputs, &args.checkout)?
+    );
     Ok(0)
 }
 
