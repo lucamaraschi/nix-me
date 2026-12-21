@@ -29,6 +29,8 @@
               apps.state.enable = lib.mkEnableOption "app state";
               apps.state.settingsProfiles = lib.mkOption { default = [ ]; };
               apps.state.resolvedValues = lib.mkOption { default = [ ]; };
+              apps.state.resolvedValueSources = lib.mkOption { default = [ ]; };
+              apps.state.recipes = lib.mkOption { default = [ ]; };
               apps.managedMasApps = lib.mkOption { default = { }; };
               projects.finalRepos = lib.mkOption { default = { }; };
             };

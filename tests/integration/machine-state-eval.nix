@@ -1,5 +1,5 @@
 let
-  flake = builtins.getFlake (toString ../..);
+  flake = builtins.getFlake ("path:" + toString ../..);
   system = flake.darwinConfigurations.nabucodonosor.extendModules {
     modules = [
       ({ lib, ... }: {
@@ -40,6 +40,10 @@ let
     "profile:dev" = scopeState { formula.peer-conflict = true; };
     "profile:work" = scopeState { formula.peer-conflict = false; };
   };
+  appState = manifest.appState;
+  sourceScopes = map (source: source.scope) appState.valueSources;
+  profiles = map (source: source.profile)
+    (builtins.filter (source: source.scope == "profile") appState.valueSources);
 in
 assert !(builtins.elem "git" manifest.software.homebrew.formulae);
 assert builtins.elem "test-kept-formula" manifest.software.homebrew.formulae;
@@ -58,6 +62,11 @@ assert !(builtins.elem "profile-tool" (names unrelated));
 assert !(builtins.elem "profile-app" (casks host));
 assert builtins.elem "profile-app" (casks peer);
 assert builtins.any (a: !a.assertion && a.message == "Saved software choices conflict between profiles. Choose an explicit machine override.") conflicting.assertions;
+assert map (source: source.path) appState.valueSources == appState.valueFiles;
+assert builtins.head sourceScopes == "base";
+assert builtins.elem "shared" sourceScopes;
+assert builtins.elemAt sourceScopes (builtins.length sourceScopes - 1) == "machine";
+assert profiles == appState.settingsProfiles;
 {
   passed = true;
   scopedDestinations = builtins.length host.nixMe.driftDestinations;

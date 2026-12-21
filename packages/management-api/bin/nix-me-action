@@ -122,6 +122,48 @@ resolve_app_state_engine() {
   return 1
 }
 
+run_settings_effective() {
+  local app_id hostname engine manifest recipe
+  local -a recipe_args
+  if ! app_id="$(jq -er '.appId | strings | select(test("^[a-z0-9][a-z0-9-]*$"))')" ||
+    [[ ! "$app_id" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    jq -n '{schemaVersion:1,error:{code:"invalid_request",message:"Choose a valid app integration."}}'
+    return 65
+  fi
+  hostname="${NIX_ME_HOSTNAME:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
+  if [[ ! "$hostname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    jq -n '{schemaVersion:1,error:{code:"invalid_configuration",message:"The hostname failed validation."}}'
+    return 78
+  fi
+  if ! engine="$(resolve_app_state_engine)"; then
+    jq -n '{schemaVersion:1,error:{code:"missing_dependency",message:"The app-state engine is unavailable."}}'
+    return 69
+  fi
+  if [[ -n "${NIX_ME_DESIRED_MANIFEST:-}" ]]; then
+    manifest="$(jq -c '.appState' "$NIX_ME_DESIRED_MANIFEST" 2>/dev/null)" || manifest=null
+  else
+    manifest="$(nix eval --impure --json "path:$CONFIG_DIR#darwinConfigurations.$hostname.config.nixMe.manifest.appState" 2>/dev/null)" || manifest=null
+  fi
+  if ! jq -e '(.enabled | type == "boolean") and (.valueFiles | type == "array" and all(.[]; type == "string"))' \
+    >/dev/null 2>&1 <<<"$manifest"; then
+    jq -n '{schemaVersion:1,error:{code:"configuration_unavailable",message:"Could not evaluate the ordered settings files for this Mac. Check the selected checkout and try again."}}'
+    return 78
+  fi
+  recipe_args=(--recipe "$CONFIG_DIR/packages/app-state/recipes")
+  if jq -e '.recipeFiles | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' \
+    >/dev/null 2>&1 <<<"$manifest"; then
+    recipe_args=()
+    while IFS= read -r recipe; do
+      recipe_args+=(--recipe "$recipe")
+    done < <(jq -r '.recipeFiles[]' <<<"$manifest")
+  fi
+  if ! "$engine" settings-provenance "${recipe_args[@]}" --app "$app_id" \
+    --checkout "$CONFIG_DIR" 2>/dev/null <<<"$manifest"; then
+    jq -n '{schemaVersion:1,error:{code:"provenance_unavailable",message:"Could not resolve these settings. A values file may be invalid or the app-state engine may need an update."}}'
+    return 4
+  fi
+}
+
 run_app_settings() {
   local mode="$1"
   local payload app_id scope profile host_name relative_path destination engine confirm_reviewed_text
@@ -945,6 +987,11 @@ fi
 
 if [[ "$action" == "settings-preview" ]]; then
   run_app_settings preview
+  exit $?
+fi
+
+if [[ "$action" == "settings-effective" ]]; then
+  run_settings_effective
   exit $?
 fi
 

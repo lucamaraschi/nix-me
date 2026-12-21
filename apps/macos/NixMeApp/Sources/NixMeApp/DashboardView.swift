@@ -264,6 +264,7 @@ struct DashboardView: View {
                 previewSettings: store.previewAppSettings,
                 saveSettings: store.saveAppSettings,
                 restoreSettings: store.restoreAppSettings,
+                effectiveSettings: store.effectiveAppSettings,
                 clearSettingsError: store.clearAppSettingsError,
                 enableHarness: store.enableHarness,
                 applyConfiguration: { showingApplyConfirmation = true },
@@ -1013,6 +1014,7 @@ private struct HarnessStatusView: View {
     let previewSettings: (String, AppSettingsScope, String?, Bool) async -> AppSettingsCaptureResponse?
     let saveSettings: (String, AppSettingsScope, String?, [String]) async -> AppSettingsCaptureResponse?
     let restoreSettings: (String, AppSettingsScope, String?, [String]) async -> AppSettingsRestoreResponse?
+    let effectiveSettings: (String) async throws -> AppSettingsProvenance
     let clearSettingsError: () -> Void
     let enableHarness: () async -> Bool
     let applyConfiguration: () -> Void
@@ -1021,6 +1023,7 @@ private struct HarnessStatusView: View {
     let openSoftware: () -> Void
 
     @State private var selectedApplicationID = ""
+    @State private var showingEffectiveSettings = false
     @Binding var selectedScope: AppSettingsScope
     @Binding var selectedProfile: String
     let reviews: [String: AppSettingsReview]
@@ -1128,6 +1131,7 @@ private struct HarnessStatusView: View {
             settingsActionNotice = nil
             detailReadRequested = false
             showingInspectorDetails = false
+            showingEffectiveSettings = false
             resolvingAccess = nil
             if value.isEmpty {
                 continueChecking()
@@ -1430,21 +1434,31 @@ private struct HarnessStatusView: View {
                     applicationIcon(application, size: 40)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(application.name).font(.title2.weight(.semibold))
-                        Text(resolvingAccess != nil ? "Resolve Access" : showingInspectorDetails ? "Files & details" : "App preferences")
+                        Text(resolvingAccess != nil ? "Resolve Access" : showingInspectorDetails ? "Files & details" : showingEffectiveSettings ? "Configuration sources" : "App preferences")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if application.capturable && !readAccess(application).requiresApproval && resolvingAccess == nil {
+                    if application.capturable && !readAccess(application).requiresApproval && resolvingAccess == nil && !showingEffectiveSettings {
                         Button("Check for newer changes", systemImage: "arrow.clockwise") {
                             runSettingsAction(application, saving: false)
                         }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                         .help("Check for newer changes").disabled(isCapturing)
                     }
+                    if application.recipeAvailable && application.privateState == nil && resolvingAccess == nil && !showingInspectorDetails {
+                        Button(showingEffectiveSettings ? "Back to preferences" : "Effective Settings") {
+                            showingEffectiveSettings.toggle()
+                        }
+                        .buttonStyle(OxideButtonStyle(variant: .secondary))
+                        .disabled(isCapturing)
+                    }
                     if application.privateState == nil {
                         Button(showingInspectorDetails || resolvingAccess != nil ? "Back to preferences" : "Details") {
                             if resolvingAccess != nil { resolvingAccess = nil }
-                            else { showingInspectorDetails.toggle() }
+                            else {
+                                showingEffectiveSettings = false
+                                showingInspectorDetails.toggle()
+                            }
                         }
                         .buttonStyle(OxideButtonStyle(variant: .ghost))
                     }
@@ -1465,13 +1479,16 @@ private struct HarnessStatusView: View {
                         } else if showingInspectorDetails {
                             SettingsDetailsView(application: application, target: target,
                                 review: reviews[application.id], readAccess: readAccess(application), revealFile: revealFile)
+                        } else if showingEffectiveSettings {
+                            SettingsProvenanceView(application: application, load: effectiveSettings, revealFile: revealFile)
+                        } else {
+                            applicationDetails(application, settings: settings)
                         }
-                        else { applicationDetails(application, settings: settings) }
                     }
                     .padding(24).frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                .id("\(target.destination):\(showingInspectorDetails):\(resolvingAccess != nil)")
-                if application.capturable && resolvingAccess == nil {
+                .id("\(target.destination):\(showingInspectorDetails):\(showingEffectiveSettings):\(resolvingAccess != nil)")
+                if application.capturable && resolvingAccess == nil && !showingEffectiveSettings {
                     Divider()
                     settingsActionBar(application)
                 }

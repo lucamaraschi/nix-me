@@ -63,6 +63,10 @@ let
       enabled = config.apps.state.enable;
       settingsProfiles = lib.sort builtins.lessThan (lib.unique config.apps.state.settingsProfiles);
       valueFiles = map toString config.apps.state.resolvedValues;
+      valueSources = map (source: source // { path = toString source.path; })
+        config.apps.state.resolvedValueSources;
+      valueSourceRoot = toString inputs.self.outPath;
+      recipeFiles = map toString config.apps.state.recipes;
     };
   };
 in
