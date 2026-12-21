@@ -45,6 +45,8 @@ enum Command {
     PreferencesReview(PreferenceArgs),
     /// Restore only the reviewed scalar preferences supplied on stdin.
     PreferencesRestore(PreferenceArgs),
+    /// Explain the effective values and source order without inspecting or changing the app.
+    SettingsProvenance(ProvenanceArgs),
     /// Explicitly inspect or apply a versioned document migration.
     Migrate(MigrateArgs),
     /// Validate a recipe registry or compute its zero-click metric.
@@ -243,6 +245,16 @@ struct PreferenceArgs {
     dry_run: bool,
 }
 
+#[derive(Args)]
+struct ProvenanceArgs {
+    #[arg(long = "recipe", required = true)]
+    recipe: Vec<PathBuf>,
+    #[arg(long)]
+    app: String,
+    #[arg(long)]
+    checkout: PathBuf,
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code as u8),
@@ -288,6 +300,7 @@ fn run() -> std::result::Result<i32, (i32, anyhow::Error, bool)> {
         }
         Command::PreferencesReview(args) => run_preferences(args, false).map_err(|e| (4, e, true)),
         Command::PreferencesRestore(args) => run_preferences(args, true).map_err(|e| (4, e, true)),
+        Command::SettingsProvenance(args) => run_provenance(args).map_err(|e| (4, e, true)),
         Command::Migrate(args) => {
             let json = args.json;
             run_migrate(args).map_err(|error| {
@@ -772,6 +785,19 @@ fn run_preferences(args: PreferenceArgs, restore: bool) -> Result<i32> {
         );
         println!("{}", serde_json::json!({"version": 1, "properties": items}));
     }
+    Ok(0)
+}
+
+fn run_provenance(args: ProvenanceArgs) -> Result<i32> {
+    let recipe = nix_me_apps::registry::load_registry(&args.recipe)?
+        .into_iter()
+        .find(|recipe| recipe.id == args.app)
+        .ok_or_else(|| anyhow!("Unknown application recipe"))?;
+    let inputs = serde_json::from_reader(io::stdin().lock())?;
+    println!(
+        "{}",
+        nix_me_apps::provenance::resolve(&recipe, inputs, &args.checkout)?
+    );
     Ok(0)
 }
 

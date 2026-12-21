@@ -11,6 +11,11 @@ Settings are merged in this order, with later scopes overriding earlier ones:
 3. `profiles/<profile>/settings.json` for active profiles, sorted by profile name;
 4. `machines/<hostname>/settings.json` for one machine.
 
+Additional JSON or YAML files directly in any of these scope directories
+are loaded in filename order. In the native app, open an app and choose
+**Effective Settings** to see which file supplies each supported value and
+what it overrides. This view shows the current checkout, not live settings.
+
 The native app updates these tracked JSON files atomically. JSON is also valid
 YAML, so the app-state engine reads generated JSON and hand-maintained YAML
 through the same values loader. Secret-looking keys and high-entropy values are

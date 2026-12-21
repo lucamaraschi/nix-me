@@ -517,6 +517,12 @@ final class DashboardStore: ObservableObject {
         }
     }
 
+    func effectiveAppSettings(appId: String) async throws -> AppSettingsProvenance {
+        guard let snapshot, let client else { throw ManagementAPIError.configurationNotFound }
+        return try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
+            .effectiveSettings(appId: appId, hostname: snapshot.host.hostname)
+    }
+
     func previewAppSettings(
         appId: String,
         scope: AppSettingsScope,

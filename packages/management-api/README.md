@@ -37,6 +37,14 @@ Configuration sources optionally include `propertyPaths` for JSON values files,
 without their values. Built-in defaults are not user exports. The native app
 automatically compares structured, allowlisted preferences when App Settings is
 opened; reviewed source files are excluded and still require individual approval.
+
+`settings-effective` accepts `{"appId":"rectangle"}` and reads the desired
+host manifest's ordered values files. It returns `enabled` and one row per
+supported property, with the effective value's source and overridden
+contributions. Sources carry their scope, profile when applicable, and file
+path. This is read-only and independent of the selected save destination; it
+does not inspect the app or claim that the values are already applied. Whole-file
+text and private values are not returned.
 Comparison results are session-local and cleared
 when refreshing or changing destination. Git status is last-known upstream data,
 not evidence of a network fetch or successful publishing.

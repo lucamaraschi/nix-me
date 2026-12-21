@@ -29,11 +29,12 @@ let
         names)
     else
       [ ];
-  sharedValues = filesIn (cfg.settingsRoot + "/shared");
+  sources = scope: profile: paths: map (path: { inherit path scope profile; }) paths;
+  sharedValues = sources "shared" null (filesIn (cfg.settingsRoot + "/shared"));
   profileValues = lib.concatMap
-    (profile: filesIn (cfg.settingsRoot + "/profiles/${profile}"))
+    (profile: sources "profile" profile (filesIn (cfg.settingsRoot + "/profiles/${profile}")))
     (lib.sort builtins.lessThan (lib.unique cfg.settingsProfiles));
-  machineValues = filesIn (cfg.settingsRoot + "/machines/${hostname}");
+  machineValues = sources "machine" null (filesIn (cfg.settingsRoot + "/machines/${hostname}"));
   machineEnableFile = cfg.settingsRoot + "/machines/${hostname}/enabled";
   machineEnableDefault =
     if builtins.pathExists machineEnableFile then
@@ -46,7 +47,7 @@ let
         throw "${toString machineEnableFile} must contain a JSON boolean"
     else
       false;
-  resolvedValues = cfg.values ++ sharedValues ++ profileValues ++ machineValues;
+  resolvedValueSources = sources "base" null cfg.values ++ sharedValues ++ profileValues ++ machineValues;
 in
 {
   options.apps.state = {
@@ -80,6 +81,17 @@ in
       readOnly = true;
       description = "Complete ordered application values list after resolving setting scopes.";
     };
+    resolvedValueSources = lib.mkOption {
+      type = lib.types.listOf (lib.types.submodule {
+        options = {
+          path = lib.mkOption { type = lib.types.path; };
+          scope = lib.mkOption { type = lib.types.enum [ "base" "shared" "profile" "machine" ]; };
+          profile = lib.mkOption { type = lib.types.nullOr lib.types.str; };
+        };
+      });
+      readOnly = true;
+      description = "Ordered application values with their configured scope, for provenance reporting.";
+    };
   };
 
   options.apps.manager.enable = lib.mkOption {
@@ -101,7 +113,8 @@ in
 
   config = {
     apps.state.enable = lib.mkIf machineEnableDefault (lib.mkForce true);
-    apps.state.resolvedValues = resolvedValues;
+    apps.state.resolvedValues = map (source: source.path) resolvedValueSources;
+    apps.state.resolvedValueSources = resolvedValueSources;
 
     # The native app is referenced by the activation script below so nix-darwin
     # does not also expose a duplicate under /Applications/Nix Apps.

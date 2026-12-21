@@ -506,6 +506,23 @@ settings_action() {
   NIX_ME_CONFIG_DIR="$SETTINGS_REPO" NIX_ME_APP_STATE_ENGINE="$TEMP_DIR/fake-nix-me-apps" \
     NIX_ME_ACTION_DRY_RUN=0 /bin/bash "$REPO_DIR/packages/management-api/bin/nix-me-action" "$1"
 }
+
+jq -n --arg file "$SETTINGS_REPO/config/app-state/shared/settings.json" \
+  '{appState:{enabled:true,valueFiles:[$file],valueSources:[{path:$file,scope:"shared",profile:null}]}}' \
+  >"$TEMP_DIR/effective-manifest.json"
+cat >"$TEMP_DIR/effective-engine" <<'SH'
+#!/bin/bash
+set -euo pipefail
+[[ "$1" == settings-provenance && "$2" == --recipe && -d "$3" && "$4" == --app &&
+   "$5" == rectangle && "$6" == --checkout && -d "$7" ]]
+jq -e '{schemaVersion:1,enabled,properties:[], receivedScopes:[.valueSources[].scope]}'
+SH
+chmod +x "$TEMP_DIR/effective-engine"
+NIX_ME_CONFIG_DIR="$SETTINGS_REPO" NIX_ME_HOSTNAME=test-host \
+  NIX_ME_APP_STATE_ENGINE="$TEMP_DIR/effective-engine" NIX_ME_DESIRED_MANIFEST="$TEMP_DIR/effective-manifest.json" \
+  /bin/bash "$REPO_DIR/packages/management-api/bin/nix-me-action" settings-effective <<<'{"appId":"rectangle"}' \
+  | jq -e '.schemaVersion == 1 and .enabled and .receivedScopes == ["shared"]' >/dev/null
+
 settings_action settings-preview <<<"$settings_request" >"$TEMP_DIR/selective-preview.json"
 jq -e '.supportsPropertySelection and (.comparison.properties | length > 0)' "$TEMP_DIR/selective-preview.json" >/dev/null
 request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/gapSize"]}' "$TEMP_DIR/selective-preview.json")"

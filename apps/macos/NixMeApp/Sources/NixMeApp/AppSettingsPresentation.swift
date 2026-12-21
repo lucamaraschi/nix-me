@@ -309,7 +309,7 @@ extension AppSettingsProperty {
     var displayValue: String { Self.formatValue(currentValue) }
     var savedDisplayValue: String? { savedValue.map(Self.formatValue) }
 
-    private static func formatValue(_ value: String) -> String {
+    static func formatValue(_ value: String) -> String {
         switch value {
         case "true": "Yes"
         case "false": "No"

@@ -831,6 +831,19 @@ struct ManagementActionClient {
         )
     }
 
+    func effectiveSettings(appId: String, hostname: String) async throws -> AppSettingsProvenance {
+        let data = try await run(
+            action: actionExecutable, command: "settings-effective",
+            request: try JSONEncoder().encode(["appId": appId]),
+            additionalEnvironment: ["NIX_ME_HOSTNAME": hostname]
+        )
+        let result = try JSONDecoder().decode(AppSettingsProvenance.self, from: data)
+        guard result.schemaVersion == 1 else {
+            throw ManagementAPIError.invalidResponse("Unsupported effective-settings response version.")
+        }
+        return result
+    }
+
     func saveSettings(
         appId: String,
         scope: AppSettingsScope,
