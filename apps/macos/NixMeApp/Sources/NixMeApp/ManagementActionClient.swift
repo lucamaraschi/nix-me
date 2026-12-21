@@ -176,6 +176,14 @@ struct AppSettingsCaptureResponse: Codable {
     let message: String
     let reviewToken: String?
     let comparison: AppSettingsComparison?
+    let supportsPropertySelection: Bool?
+}
+
+struct AppSettingsRestoreResponse: Decodable {
+    let schemaVersion: Int
+    let success: Bool
+    let restoredCount: Int
+    let dryRun: Bool
 }
 
 enum AppSettingsCaptureError: LocalizedError {
@@ -191,24 +199,35 @@ enum AppSettingsCaptureError: LocalizedError {
 struct AppSettingsComparison: Codable {
     let properties: [AppSettingsProperty]
     let preservedCount: Int
-    var differenceCount: Int { properties.filter { [.notSaved, .different].contains($0.status) }.count }
+    var differenceCount: Int { properties.filter { $0.canSave || $0.status == .missingLocally }.count }
+
+    func allows(_ paths: [String], restoring: Bool) -> Bool {
+        let selection = Set(paths)
+        guard !selection.isEmpty, selection.count == paths.count, selection.count <= 100 else { return false }
+        let available = properties.filter { restoring ? $0.canRestore == true : $0.canSave }
+        return selection.isSubset(of: Set(available.map(\.path)))
+    }
 }
 
 struct AppSettingsProperty: Codable, Identifiable {
     enum Status: String, Codable {
-        case notSaved, different, matching, preserved
+        case notSaved, different, matching, preserved, missingLocally
         var label: String {
             switch self {
             case .notSaved: "Not saved here"
             case .different: "Different"
             case .matching: "Matches"
             case .preserved: "Saved value kept"
+            case .missingLocally: "Not set on this Mac"
             }
         }
     }
     let path: String
     let currentValue: String
     let status: Status
+    var savedValue: String? = nil
+    var canRestore: Bool? = nil
+    var canSave: Bool { status == .notSaved || status == .different }
     var id: String { path }
 }
 
@@ -301,6 +320,7 @@ private struct AppSettingsCaptureRequest: Codable {
     let profile: String?
     let confirmReviewedText: Bool
     let reviewToken: String?
+    let selectedPaths: [String]?
 }
 
 struct ManagementActionClient {
@@ -817,7 +837,8 @@ struct ManagementActionClient {
         profile: String?,
         hostname: String,
         confirmReviewedText: Bool,
-        reviewToken: String
+        reviewToken: String,
+        selectedPaths: [String]? = nil
     ) async throws -> AppSettingsCaptureResponse {
         try await runSettings(
             command: "settings-save",
@@ -826,19 +847,32 @@ struct ManagementActionClient {
             profile: profile,
             hostname: hostname,
             confirmReviewedText: confirmReviewedText,
-            reviewToken: reviewToken
+            reviewToken: reviewToken,
+            selectedPaths: selectedPaths
         )
     }
 
-    private func runSettings(
+    func restoreSettings(
+        appId: String, scope: AppSettingsScope, profile: String?, hostname: String,
+        confirmReviewedText: Bool, reviewToken: String, selectedPaths: [String]
+    ) async throws -> AppSettingsRestoreResponse {
+        try await runSettings(
+            command: "settings-restore", appId: appId, scope: scope, profile: profile,
+            hostname: hostname, confirmReviewedText: confirmReviewedText,
+            reviewToken: reviewToken, selectedPaths: selectedPaths
+        )
+    }
+
+    private func runSettings<T: Decodable>(
         command: String,
         appId: String,
         scope: AppSettingsScope,
         profile: String?,
         hostname: String,
         confirmReviewedText: Bool,
-        reviewToken: String? = nil
-    ) async throws -> AppSettingsCaptureResponse {
+        reviewToken: String? = nil,
+        selectedPaths: [String]? = nil
+    ) async throws -> T {
         let action = actionExecutable
         let request = try JSONEncoder().encode(
             AppSettingsCaptureRequest(
@@ -846,7 +880,8 @@ struct ManagementActionClient {
                 scope: scope,
                 profile: scope == .profile ? profile : nil,
                 confirmReviewedText: confirmReviewedText,
-                reviewToken: reviewToken
+                reviewToken: reviewToken,
+                selectedPaths: selectedPaths
             )
         )
         let data = try await run(
@@ -856,9 +891,10 @@ struct ManagementActionClient {
             additionalEnvironment: ["NIX_ME_HOSTNAME": hostname]
         )
         do {
-            let response = try JSONDecoder().decode(AppSettingsCaptureResponse.self, from: data)
-            guard response.schemaVersion == 1 else {
-                throw ManagementAPIError.invalidResponse("Unsupported settings action schema version \(response.schemaVersion)")
+            let response = try JSONDecoder().decode(T.self, from: data)
+            let header = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            guard header?["schemaVersion"] as? Int == 1 else {
+                throw ManagementAPIError.invalidResponse("Unsupported settings action schema version.")
             }
             return response
         } catch {

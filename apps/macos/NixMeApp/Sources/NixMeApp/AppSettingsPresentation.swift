@@ -58,7 +58,7 @@ struct AppSettingsReview {
         case .failed: "Could not check settings"
         case .empty: "No preferences to save yet"
         case .needsUpdate: "Update needed to save"
-        case .ready: "\(differenceCount) settings to save"
+        case .ready: "\(differenceCount) settings to review"
         case .unchanged: "Reviewed settings match"
         case .saved: "Saved in this session"
         }
@@ -69,7 +69,7 @@ struct AppSettingsReview {
         if noPreferences != nil { return .empty }
         guard let response else { return .unreviewed }
         if response.written { return .saved }
-        if !response.changed { return .unchanged }
+        if !response.changed && (response.comparison?.differenceCount ?? 0) == 0 { return .unchanged }
         return response.reviewToken == nil ? .needsUpdate : .ready
     }
 }
@@ -103,7 +103,7 @@ struct AppSettingsDetailSummary {
     var message: String {
         switch review.phase {
         case .ready:
-            "Save the preferences below for \(target.shortLabel). \(application.name) will keep working exactly as it does now."
+            "Compare this Mac with the saved copy for \(target.shortLabel), then choose what to save or restore."
         case .saved: "A copy is in your local repository for \(target.shortLabel). It hasn't been published or applied to another Mac."
         case .unchanged:
             keptWithoutMatching
@@ -120,7 +120,7 @@ struct AppSettingsDetailSummary {
         switch review.phase {
         case .saved: "Saved just now"
         case .unchanged: keptWithoutMatching ? "Saved preferences kept" : "Matches this Mac"
-        case .ready: target.isExported(application) ? "Changes to save" : "No saved copy yet"
+        case .ready: target.isExported(application) ? "Differences to review" : "No saved copy yet"
         default: target.isExported(application) ? "Saved copy not checked" : "No saved copy yet"
         }
     }
@@ -196,7 +196,7 @@ struct AppSettingsReadApprovals {
 }
 
 enum AppSettingsCollection: String, CaseIterable, Identifiable {
-    case changes = "Changes to keep"
+    case changes = "Differences to review"
     case attention = "Needs attention"
     case newApps = "Not saved yet"
     case saved = "Saved settings"
@@ -306,11 +306,14 @@ extension AppSettingsProperty {
             && (try? JSONDecoder().decode(String.self, from: Data(currentValue.utf8))) != nil
     }
 
-    var displayValue: String {
-        switch currentValue {
+    var displayValue: String { Self.formatValue(currentValue) }
+    var savedDisplayValue: String? { savedValue.map(Self.formatValue) }
+
+    private static func formatValue(_ value: String) -> String {
+        switch value {
         case "true": "Yes"
         case "false": "No"
-        default: (try? JSONDecoder().decode(String.self, from: Data(currentValue.utf8))) ?? currentValue
+        default: (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? value
         }
     }
 

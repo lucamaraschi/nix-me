@@ -6,6 +6,7 @@ pub mod migration;
 pub mod model;
 pub mod pipeline;
 pub mod plan;
+pub mod preference_review;
 pub mod prefs;
 pub mod registry;
 pub mod runner;

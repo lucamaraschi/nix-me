@@ -127,7 +127,9 @@ run_app_settings() {
   local payload app_id scope profile host_name relative_path destination engine confirm_reviewed_text
   local settings_temp_dir capture_file existing_file proposed_file captured_values capture_reason
   local changed preview tracked written message temporary review_token requested_token comparison
-  local -a snapshot_args
+  local selected_paths reviewed_preferences settings_count restore_result restore_error dry_run
+  local destination_existed=false
+  local -a snapshot_args restore_args
 
   payload="$(cat)"
   if ! jq -e '
@@ -135,6 +137,11 @@ run_app_settings() {
     (.scope | IN("shared", "profile", "machine")) and
     ((.confirmReviewedText // false) | type == "boolean") and
     (.reviewToken == null or (.reviewToken | type == "string" and test("^[a-f0-9]{64}$"))) and
+    (.selectedPaths == null or (
+      .selectedPaths | type == "array" and length > 0 and length <= 100 and
+      (unique | length) == length and
+      all(.[]; type == "string" and length <= 2048 and test("^/([^~]|~[01])*$"))
+    )) and
     (if .scope == "profile"
       then (.profile | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
       else (.profile == null or (.profile | not))
@@ -195,22 +202,19 @@ run_app_settings() {
   fi
   if ! jq -e --arg appId "$app_id" '
     .version == 1 and
-    (.values[$appId] | type == "object" and length > 0) and
-    (.applications | length == 1) and
+    (.values[$appId] | type == "object") and
+    (.applications | length == 1 and .[0].id == $appId) and
     (.redaction | type == "object")
   ' >/dev/null 2>&1 "$capture_file"; then
-    # Distinguish an unused app from a failed/denied read. Unknown skip reasons
-    # remain errors, including results from older engines without reason codes.
-    if jq -e --arg appId "$app_id" '
-      .version == 1 and (.values[$appId] == {}) and
-      (.applications | length == 1) and
-      (.applications[0].id == $appId) and
-      (.applications[0].skipped | length > 0) and
-      all(.applications[0].skipped[]; .code == "no_declared_values" or .code == "file_missing")
-    ' >/dev/null 2>&1 "$capture_file"; then
-      jq -n '{schemaVersion: 1, error: {code: "no_preferences", message: "No supported preferences have been saved by this app yet. Use the app and customize its settings, then check again. Existing repository settings were not changed."}}'
-      return 4
-    fi
+    jq -n '{schemaVersion: 1, error: {code: "capture_failed", message: "The app settings capture returned an invalid response."}}'
+    return 4
+  fi
+
+  if jq -e --arg appId "$app_id" '
+    (.values[$appId] == {}) and
+    (any(.applications[0].skipped[]; .code != "no_declared_values" and .code != "file_missing" and .kind != "manual") or
+      (.applications[0].skipped | length == 0))
+  ' >/dev/null "$capture_file"; then
     capture_reason="$(jq -r --arg appId "$app_id" '
       first(.applications[]? | select(.id == $appId) | .skipped[]?.reason) // empty
     ' "$capture_file" 2>/dev/null)"
@@ -226,6 +230,7 @@ run_app_settings() {
   fi
 
   if [[ -e "$destination" ]]; then
+    destination_existed=true
     if ! jq -e 'select(type == "object")' "$destination" >"$existing_file" 2>/dev/null; then
       jq -n --arg destination "$relative_path" \
         '{schemaVersion: 1, error: {code: "invalid_settings_file", message: ($destination + " must contain a JSON object")}}'
@@ -236,22 +241,35 @@ run_app_settings() {
   fi
 
   captured_values="$(jq -c '.values' "$capture_file")"
+  selected_paths="$(jq -c '.selectedPaths' <<<"$payload")"
+  requested_token="$(jq -r '.reviewToken // empty' <<<"$payload")"
+  if [[ ( "$selected_paths" != "null" || "$mode" == "restore" ) && -z "$requested_token" ]]; then
+    jq -n '{schemaVersion: 1, error: {code: "review_required", message: "Compare these preferences before using the selection."}}'
+    return 65
+  fi
+  reviewed_preferences='[]'
+  if jq -e --arg app "$app_id" '.[$app] | type == "object" and length > 0' "$existing_file" >/dev/null; then
+    reviewed_preferences="$(jq -cn --arg app "$app_id" --slurpfile capture "$capture_file" --slurpfile saved "$existing_file" \
+      '{current: $capture[0].values[$app], saved: $saved[0][$app]}' \
+      | "$engine" preferences-review --recipe "$CONFIG_DIR/packages/app-state/recipes" --app "$app_id" 2>/dev/null \
+      | jq -ce 'select(.version == 1) | .properties | arrays')" || reviewed_preferences='[]'
+  fi
   # Bind a GUI save to the exact reviewed capture and destination. Re-reading
   # preferences must not silently save values that changed after the preview.
   review_token="$(jq -Scn --arg destination "$relative_path" --arg appId "$app_id" --argjson captured "$captured_values" \
-    --slurpfile existing "$existing_file" '[$destination, $captured, $existing[0][$appId]]' | shasum -a 256 | cut -d ' ' -f 1)"
+    --argjson reviewed "$reviewed_preferences" \
+    --slurpfile existing "$existing_file" '[$destination, $captured, $existing[0][$appId], $reviewed]' | shasum -a 256 | cut -d ' ' -f 1)"
   if [[ ! "$review_token" =~ ^[a-f0-9]{64}$ ]]; then
     jq -n '{schemaVersion: 1, error: {code: "review_failed", message: "Could not fingerprint the settings comparison; nothing was written."}}'
     return 5
   fi
-  requested_token="$(jq -r '.reviewToken // empty' <<<"$payload")"
-  if [[ "$mode" == "save" && -n "$requested_token" && "$requested_token" != "$review_token" ]]; then
-    jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "Preferences or the destination file changed since your comparison. Compare again before saving; nothing was written."}}'
+  if [[ "$mode" != "preview" && -n "$requested_token" && "$requested_token" != "$review_token" ]]; then
+    jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "Preferences or the saved copy changed since your comparison. Compare again; nothing was written."}}'
     return 65
   fi
-  # Only expose values from the redacted capture, never arbitrary values that
-  # already exist in the checkout. Saved-only values are preserved, not deleted.
-  comparison="$(jq -cn --arg appId "$app_id" --argjson captured "$captured_values" --slurpfile existing "$existing_file" '
+  # Saved values can be displayed only when the engine verifies their recipe and redaction policy.
+  comparison="$(jq -cn --arg appId "$app_id" --argjson captured "$captured_values" --slurpfile existing "$existing_file" \
+    --argjson reviewed "$reviewed_preferences" --argjson selection "$selected_paths" --arg mode "$mode" '
     def leaves($p):
       if type == "object" and length > 0 then
         to_entries[] | .key as $key | .value | leaves($p + [$key])
@@ -263,17 +281,84 @@ run_app_settings() {
       reduce $path[] as $key ({found: true, value: $root};
         if .found and (.value | type) == "object" and (.value | has($key))
         then {found: true, value: .value[$key]} else {found: false, value: null} end) | .found;
-    [ $current | leaves([]) ] as $paths |
-    { properties: [ $paths[] as $path | {
-        path: ("/" + ($path | map(gsub("~"; "~0") | gsub("/"; "~1")) | join("/"))),
-        currentValue: ($current | getpath($path) | tojson),
-        status: (if (present($saved; $path) | not) then "notSaved"
-          elif ($saved | getpath($path)) == ($current | getpath($path)) then "matching"
+    def pointer: "/" + (map(gsub("~"; "~0") | gsub("/"; "~1")) | join("/"));
+    [ ($current | leaves([]) | select(length > 0)), $reviewed[].path ] | unique | . as $paths |
+    [ $paths[] as $path |
+      (first($reviewed[] | select(.path == $path)) // {}) as $owned |
+      (present($current; $path)) as $present |
+      {
+        path: ($path | pointer),
+        keys: $path,
+        currentValue: (if $present then ($current | getpath($path) | tojson) else "Not set" end),
+        savedValue: (if $owned == {} then null else ($owned.savedValue | tojson) end),
+        canRestore: ($owned.canRestore // false),
+        status: (if $present | not then "missingLocally"
+          elif (present($saved; $path) | not) then "notSaved"
+          elif $owned.matching == true or ($saved | getpath($path)) == ($current | getpath($path)) then "matching"
           elif ($saved | getpath($path)) == ($merged | getpath($path)) then "preserved" else "different" end)
-      } ],
-      preservedCount: ([$saved | leaves([]) | select(length > 0) | select(present($current; .) | not)] | length)
-    }
-  ')" || return 5
+      } ] as $rows |
+    ($rows | map(select(.status == "different" or .status == "notSaved"))) as $saveable |
+    ($rows | map(select(.canRestore))) as $restorable |
+    (if $mode == "restore" then $restorable else $saveable end | map(select(.path as $p | $selection == null or ($selection | index($p)) != null))) as $selected |
+    if $selection != null and ($selection | length) != ($selected | length) then error("Selection includes unsupported properties") else
+      {
+        comparison: {
+          properties: ($rows | map(del(.keys))),
+          preservedCount: ([$saved | leaves([]) | select(length > 0) | select(. as $path |
+            (present($current; $path) | not) and all($reviewed[]; .path != $path))] | length)
+        },
+        selected: $selected,
+        captured: (reduce $selected[].keys as $keys ({}; setpath($keys; ($current | getpath($keys))))),
+        restore: ([$selected[] as $row | $reviewed[] | select(.path == $row.keys) |
+          {path, domain, host, type, savedValue, currentValue: ($current | getpath($row.keys))}])
+      }
+    end
+  ' 2>/dev/null)" || {
+    jq -n '{schemaVersion: 1, error: {code: "invalid_selection", message: "Choose only preferences that support the selected action, or compare again."}}'
+    return 65
+  }
+  if [[ "$mode" != "preview" && -n "$requested_token" ]]; then
+    # Do not write an older snapshot over a file edited while the action was running.
+    if [[ "$destination_existed" == "true" ]]; then
+      if ! jq -e --slurpfile existing "$existing_file" '. == $existing[0]' "$destination" >/dev/null 2>&1; then
+        jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "The saved copy changed while checking. Compare again; nothing was written."}}'
+        return 65
+      fi
+    elif [[ -e "$destination" || -L "$destination" ]]; then
+      jq -n '{schemaVersion: 1, error: {code: "review_outdated", message: "A saved copy appeared while checking. Compare again; nothing was written."}}'
+      return 65
+    fi
+  fi
+  if [[ "$mode" == "restore" ]]; then
+    if [[ "$selected_paths" == "null" ]]; then
+      jq -n '{schemaVersion: 1, error: {code: "invalid_selection", message: "Select preferences to restore first."}}'
+      return 65
+    fi
+    restore_args=(preferences-restore --recipe "$CONFIG_DIR/packages/app-state/recipes" --app "$app_id")
+    dry_run=false
+    if [[ "${NIX_ME_ACTION_DRY_RUN:-0}" == "1" ]]; then
+      dry_run=true
+      restore_args+=(--dry-run)
+    fi
+    restore_error="$settings_temp_dir/restore-error.json"
+    if ! restore_result="$(jq -c '.restore' <<<"$comparison" | "$engine" "${restore_args[@]}" 2>"$restore_error")"; then
+      jq -n --arg message "$(jq -r '.error // empty' "$restore_error" 2>/dev/null)" \
+        '{schemaVersion: 1, error: {code: "restore_failed", message: (if $message == "" then "Could not restore the selected preferences. Compare again before retrying." else $message end)}}'
+      return 4
+    fi
+    jq -n --argjson result "$restore_result" --argjson dryRun "$dry_run" \
+      '{schemaVersion: 1, success: true, restoredCount: $result.restoredCount, dryRun: $dryRun}'
+    return
+  fi
+  if jq -e --arg app "$app_id" '.values[$app] == {}' "$capture_file" >/dev/null &&
+    ! jq -e 'any(.comparison.properties[]; .canRestore)' <<<"$comparison" >/dev/null; then
+    jq -n '{schemaVersion: 1, error: {code: "no_preferences", message: "No supported preferences have been saved by this app yet. Use the app and customize its settings, then check again. Existing repository settings were not changed."}}'
+    return 4
+  fi
+  settings_count="$(jq '.selected | length' <<<"$comparison")"
+  if [[ "$selected_paths" != "null" ]]; then
+    captured_values="$(jq -c --arg app "$app_id" '{($app): .captured}' <<<"$comparison")"
+  fi
   if ! jq -S --argjson captured "$captured_values" '. * $captured' "$existing_file" >"$proposed_file"; then
     jq -n '{schemaVersion: 1, error: {code: "merge_failed", message: "Could not merge captured settings"}}'
     return 5
@@ -302,7 +387,15 @@ run_app_settings() {
     tracked=true
   fi
   preview="$(jq --arg appId "$app_id" '.values[$appId]' "$capture_file")"
-  if [[ "$changed" == "false" ]]; then
+  if [[ "$mode" == "save" && "$selected_paths" != "null" && "${NIX_ME_ACTION_DRY_RUN:-0}" != "1" ]]; then
+    if [[ "$changed" != "true" ]]; then
+      message="The selected preferences already match $relative_path"
+    elif [[ "$settings_count" == "1" ]]; then
+      message="Saved one preference to $relative_path"
+    else
+      message="Saved $settings_count selected preferences to $relative_path"
+    fi
+  elif [[ "$changed" == "false" ]]; then
     message="Current settings already match $relative_path"
   elif [[ "$mode" == "preview" ]]; then
     message="Review the captured settings before saving $relative_path"
@@ -326,7 +419,7 @@ run_app_settings() {
     --arg preview "$preview" \
     --arg message "$message" \
     --arg reviewToken "$review_token" \
-    --argjson comparison "$comparison" \
+    --argjson comparison "$(jq -c '.comparison' <<<"$comparison")" \
     --argjson changed "$changed" \
     --argjson written "$written" \
     --argjson tracked "$tracked" \
@@ -350,6 +443,7 @@ run_app_settings() {
       skipped: $skipped,
       message: $message,
       reviewToken: $reviewToken,
+      supportsPropertySelection: true,
       comparison: $comparison
     }'
 }
@@ -856,6 +950,11 @@ fi
 
 if [[ "$action" == "settings-save" ]]; then
   run_app_settings save
+  exit $?
+fi
+
+if [[ "$action" == "settings-restore" ]]; then
+  run_app_settings restore
   exit $?
 fi
 
