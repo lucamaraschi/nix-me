@@ -143,36 +143,61 @@ struct SettingsPropertyComparisonView: View {
 }
 
 struct SettingsOverviewCard: View {
-    let catalog: AppStateSettingsCatalog?
-    let target: AppSettingsTarget
-    let reviews: [String: AppSettingsReview]
-    let openSettings: () -> Void
+    let summary: AppSettingsDriftSummary
+    let isScanning: Bool
+    let error: String?
+    let canScan: Bool
+    let scan: () -> Void
+    let openChanges: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("APP SETTINGS", systemImage: "slider.horizontal.3")
+            Label("APP SETTINGS DRIFT", systemImage: "slider.horizontal.3")
                 .oxideLabel(color: OxidePalette.green)
-            Text(target.label).font(.title3.weight(.semibold))
-            if let catalog {
-                let summary = AppSettingsSummary(applications: catalog.applications, target: target, reviews: reviews)
-                Text(
-                    reviews.isEmpty
-                        ? "Check your apps for unsaved settings"
-                        : "\(summary.differentCount) apps have settings to review"
-                )
-                .font(.headline).foregroundStyle(summary.differentCount > 0 ? OxidePalette.amber : OxidePalette.primary)
-                Text("\(summary.exportedCount) of \(summary.supported.count) supported apps have a saved copy here")
-                Text("\(summary.uncheckedCount) not checked yet · \(summary.failedCount) could not be checked")
-                    .foregroundStyle(.secondary)
-                Text(
-                    "Open App Settings to find what has changed and keep the preferences you care about. Nothing is saved automatically."
-                )
-                .font(.caption).foregroundStyle(.secondary)
+            if isScanning {
+                HStack { ProgressView().controlSize(.small); Text("Checking app settings…") }
+            } else if let error {
+                Text("App settings check unavailable").font(.headline)
+                Text(error).font(.caption).foregroundStyle(.secondary)
+            } else if summary.available.isEmpty {
+                Text("No installed apps with supported settings.").foregroundStyle(.secondary)
             } else {
-                Text("Settings catalog unavailable. Refresh to retry.").foregroundStyle(.secondary)
+                if summary.differenceCount > 0 {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(summary.differenceCount, format: .number)
+                            .font(.system(size: 36, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(OxidePalette.amber)
+                        Text(summary.differenceCount == 1 ? "setting differs" : "settings differ")
+                        Text("in \(summary.affected.count) \(summary.affected.count == 1 ? "app" : "apps")")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if summary.automatic.isEmpty {
+                    Text("App settings need your approval to check.").font(.headline)
+                } else if summary.uncheckedCount == summary.automatic.count {
+                    Text("App settings have not been checked yet.").font(.headline)
+                } else {
+                    Text("No differences found in the settings checked.").font(.headline)
+                }
+                let coverage = [
+                    summary.uncheckedCount > 0 && summary.uncheckedCount < summary.automatic.count
+                        ? "\(summary.uncheckedCount) not checked yet" : nil,
+                    summary.incompleteCount > 0 ? "\(summary.incompleteCount) \(summary.incompleteCount == 1 ? "app" : "apps") could not be fully checked" : nil,
+                    summary.manualCount > 0 ? "\(summary.manualCount) \(summary.manualCount == 1 ? "app needs" : "apps need") approval" : nil,
+                ].compactMap { $0 }
+                if !coverage.isEmpty { Text(coverage.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
             }
-            Button("Review App Settings", systemImage: "arrow.right", action: openSettings)
-                .buttonStyle(OxideButtonStyle(variant: .secondary))
+            if !summary.available.isEmpty {
+                HStack {
+                    Button(summary.differenceCount > 0 ? "Review Differences" : "Open App Settings Changes",
+                           systemImage: "arrow.right", action: openChanges)
+                        .buttonStyle(OxideButtonStyle(variant: .secondary))
+                        .disabled(isScanning)
+                    if !summary.automatic.isEmpty {
+                        Button("Check Again", systemImage: "arrow.clockwise", action: scan)
+                            .buttonStyle(.borderless).disabled(!canScan)
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .oxidePanel()

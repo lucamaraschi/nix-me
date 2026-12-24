@@ -562,6 +562,7 @@ cat >"$TEMP_DIR/provenance.json" <<'JSON'
   {"path":"/gapSize","effective":{"value":"5","source":{"scope":"profile","profile":"work","label":"Profile: work","path":"config/app-state/profiles/work/settings.json"}},"inherited":[]},
   {"path":"/launchOnLogin","effective":{"value":"false","source":{"scope":"shared","label":"All machines","path":"config/app-state/shared/settings.json"}},"inherited":[]}
 ]}
+JSON
 effective_action() {
   NIX_ME_DESIRED_MANIFEST="$TEMP_DIR/effective-manifest.json" NIX_ME_TEST_PROVENANCE="$TEMP_DIR/provenance.json" \
     NIX_ME_HOSTNAME=effective-host settings_action "$1"
@@ -571,6 +572,22 @@ effective_action settings-drift-preview <<<"$effective_request" >"$TEMP_DIR/drif
 jq -e '.action == "settings-drift-preview" and .effectiveSettingsEnabled and
   any(.comparison.properties[]; .path == "/gapSize" and .savedValue == "5" and .effectiveSource.profile == "work")' \
   "$TEMP_DIR/drift-preview.json" >/dev/null
+NIX_ME_TEST_ENGINE_ARGS="$TEMP_DIR/scan-engine-args" effective_action settings-drift-scan \
+  <<<'{"appIds":["rectangle","missing"],"confirmReviewedText":true}' >"$TEMP_DIR/drift-scan.json"
+jq -e --slurpfile preview "$TEMP_DIR/drift-preview.json" '
+  .schemaVersion == 1 and ([.results[].appId] == ["rectangle","missing"]) and
+  .results[0].review == $preview[0] and (.results[1].error | type == "string")
+' "$TEMP_DIR/drift-scan.json" >/dev/null
+if grep -Fq -- '--confirm-reviewed-text' "$TEMP_DIR/scan-engine-args"; then
+  echo "Automatic drift scan read settings needing approval" >&2
+  exit 1
+fi
+test ! -e "$SETTINGS_REPO/config/app-state/machines/effective-host/settings.json"
+if effective_action settings-drift-scan <<<'{"appIds":["rectangle","rectangle"]}' >"$TEMP_DIR/drift-scan-invalid.json"; then
+  echo "Scan accepted duplicate app integrations" >&2
+  exit 1
+fi
+jq -e '.error.code == "invalid_request"' "$TEMP_DIR/drift-scan-invalid.json" >/dev/null
 request="$(jq -c '{appId,scope,reviewToken,selectedPaths:["/launchOnLogin"]}' "$TEMP_DIR/drift-preview.json")"
 effective_action settings-drift-restore <<<"$request" | jq -e '.restoredCount == 1' >/dev/null
 test ! -e "$SETTINGS_REPO/config/app-state/machines/effective-host/settings.json"

@@ -22,6 +22,10 @@ struct ApplyOperationState: Equatable {
 final class DashboardStore: ObservableObject {
     @Published var selectedSection: DashboardSection = .overview
     @Published var changesSection = ChangesSection.repository
+    @Published private(set) var settingsDriftFocusAppID: String?
+    @Published private(set) var settingsDriftResults: [String: AppSettingsDriftScanResult] = [:]
+    @Published private(set) var isScanningSettingsDrift = false
+    @Published private(set) var settingsDriftScanError: String?
     @Published private(set) var snapshot: ManagementSnapshot?
     @Published private(set) var setupStatus: ConfigurationSetupStatus?
     @Published private(set) var configurationGraph: ConfigurationGraph?
@@ -73,6 +77,16 @@ final class DashboardStore: ObservableObject {
         appSettingsError = nil
     }
 
+    var settingsDriftSummary: AppSettingsDriftSummary {
+        .init(applications: snapshot?.appStateSettings?.applications ?? [], results: settingsDriftResults)
+    }
+
+    func openSettingsDrift() {
+        settingsDriftFocusAppID = settingsDriftSummary.firstAppID
+        changesSection = .appSettings
+        selectedSection = .configurationChanges
+    }
+
     private var client: ManagementAPIClient?
     private var monitoringTask: Task<Void, Never>?
     private var localAIModelMonitoringTask: Task<Void, Never>?
@@ -91,8 +105,11 @@ final class DashboardStore: ObservableObject {
     }
 
     func refresh(preservingSettingsReviews: Bool = false) async {
-        guard !isLoading, !isComparingSettings, !isCapturingSettings, !isReconciling, !isScanningDrift else { return }
+        guard !isLoading, !isComparingSettings, !isCapturingSettings, !isReconciling,
+              !isScanningDrift, !isScanningSettingsDrift else { return }
         if !preservingSettingsReviews { clearSettingsReviews() }
+        settingsDriftResults = [:]
+        settingsDriftScanError = nil
         isLoading = true
         errorMessage = nil
 
@@ -140,6 +157,23 @@ final class DashboardStore: ObservableObject {
         }
 
         isLoading = false
+        if errorMessage == nil { await scanAppSettingsDrift() }
+    }
+
+    func scanAppSettingsDrift() async {
+        guard !settingsDriftActionBlocked, let snapshot, let client else { return }
+        let apps = settingsDriftSummary.automatic
+        guard !apps.isEmpty else { return }
+        isScanningSettingsDrift = true
+        settingsDriftScanError = nil
+        settingsDriftResults = [:]
+        defer { isScanningSettingsDrift = false }
+        do {
+            settingsDriftResults = try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
+                .scanSettingsDrift(appIDs: apps.map(\.id), hostname: snapshot.host.hostname)
+        } catch {
+            settingsDriftScanError = appSettingsFailureMessage(error)
+        }
     }
 
     func openConfiguration() {
@@ -182,7 +216,7 @@ final class DashboardStore: ObservableObject {
 
     func reconcileMachine(_ command: String, request: MachineDriftRequest) async {
         guard ["keep", "restore"].contains(command), !isReconciling, !isLoading, !isScanningDrift,
-              !isApplying, !isUpdating, !isCapturingSettings, !isComparingSettings, !isSavingProject,
+              !isApplying, !isUpdating, !isCapturingSettings, !isComparingSettings, !isSavingProject, !isScanningSettingsDrift,
               let snapshot, let directory = client?.configurationDirectory else { return }
         isReconciling = true
         machineDriftError = nil
@@ -222,7 +256,7 @@ final class DashboardStore: ObservableObject {
     }
 
     func cloneDefaultConfiguration() async {
-        guard !isConfiguring, !isReconciling, !isScanningDrift else { return }
+        guard !isConfiguring, !isReconciling, !isScanningDrift, !isScanningSettingsDrift else { return }
         isConfiguring = true
         let destination = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/nixpkgs", isDirectory: true)
@@ -238,7 +272,7 @@ final class DashboardStore: ObservableObject {
 
     func updateConfigurationCheckout() async {
         guard
-            !isConfiguring, !isReconciling, !isScanningDrift,
+            !isConfiguring, !isReconciling, !isScanningDrift, !isScanningSettingsDrift,
             setupStatus?.canUpdateCheckout == true,
             let directory = setupStatus?.configurationDirectory
         else { return }
@@ -309,7 +343,8 @@ final class DashboardStore: ObservableObject {
     }
 
     func updateSoftware(_ updates: [SoftwareUpdate]) async {
-        guard !updates.isEmpty, !isUpdating, !isApplying, !isLoading, !isReconciling, !isScanningDrift else { return }
+        guard !updates.isEmpty, !isUpdating, !isApplying, !isLoading, !isReconciling,
+              !isScanningDrift, !isScanningSettingsDrift else { return }
         isUpdating = true
         updatingItemCount = updates.count
         updateNotice = nil
@@ -338,12 +373,14 @@ final class DashboardStore: ObservableObject {
         await refresh()
         isUpdating = false
         await scanMachineDrift()
+        await scanAppSettingsDrift()
         updatingItemCount = 0
         updateNotice = notice
     }
 
     func applyConfiguration() async {
-        guard !isApplying, !isUpdating, !isLoading, !isReconciling, !isScanningDrift, let snapshot else { return }
+        guard !isApplying, !isUpdating, !isLoading, !isReconciling, !isScanningDrift,
+              !isScanningSettingsDrift, let snapshot else { return }
         selectedSection = .configurationChanges
         changesSection = .repository
         isApplying = true
@@ -405,6 +442,7 @@ final class DashboardStore: ObservableObject {
         }
         isApplying = false
         await scanMachineDrift()
+        await scanAppSettingsDrift()
     }
 
     func dismissApplyOperation() {
@@ -496,7 +534,8 @@ final class DashboardStore: ObservableObject {
     }
 
     func enableHarness() async -> Bool {
-        guard !isEnablingHarness, !isApplying, !isLoading, !isReconciling, !isScanningDrift, let snapshot else { return false }
+        guard !isEnablingHarness, !isApplying, !isLoading, !isReconciling, !isScanningDrift,
+              !isScanningSettingsDrift, let snapshot else { return false }
         isEnablingHarness = true
         updateNotice = nil
         harnessNotice = nil
@@ -534,17 +573,28 @@ final class DashboardStore: ObservableObject {
         if approve {
             settingsReadApprovals.grant(application, checkout: client.configurationDirectory.path, hostname: target.hostname)
         }
-        return try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
-            .previewSettings(
-                appId: application.id, scope: target.scope, profile: target.scope == .profile ? target.profile : nil,
-                hostname: target.hostname, confirmReviewedText: approvedSettingsAppIDs.contains(application.id),
-                againstEffective: true
-            )
+        do {
+            let review = try await ManagementActionClient(configurationDirectory: client.configurationDirectory)
+                .previewSettings(
+                    appId: application.id, scope: target.scope, profile: target.scope == .profile ? target.profile : nil,
+                    hostname: target.hostname, confirmReviewedText: approvedSettingsAppIDs.contains(application.id),
+                    againstEffective: true
+                )
+            if application.canCheckSettingsAutomatically {
+                settingsDriftResults[application.id] = .init(appId: application.id, review: review)
+            }
+            return review
+        } catch {
+            if application.canCheckSettingsAutomatically {
+                settingsDriftResults[application.id] = .init(appId: application.id, error: appSettingsFailureMessage(error))
+            }
+            throw error
+        }
     }
 
     var settingsDriftActionBlocked: Bool {
         isCapturingSettings || isComparingSettings || isLoading || isApplying || isUpdating ||
-        isReconciling || isScanningDrift
+        isReconciling || isScanningDrift || isScanningSettingsDrift
     }
 
     func reconcileSettingsDrift(
@@ -555,6 +605,7 @@ final class DashboardStore: ObservableObject {
         }
         isCapturingSettings = true
         defer { isCapturingSettings = false }
+        settingsDriftResults.removeValue(forKey: selection.appId)
         let action = ManagementActionClient(configurationDirectory: client.configurationDirectory)
         let target = selection.target
         let profile = target.scope == .profile ? target.profile : nil
@@ -584,7 +635,8 @@ final class DashboardStore: ObservableObject {
         profile: String?,
         confirmReviewedText: Bool
     ) async -> AppSettingsCaptureResponse? {
-        guard !isCapturingSettings, !isLoading, !isApplying, !isReconciling, !isScanningDrift, let snapshot else { return nil }
+        guard !isCapturingSettings, !isLoading, !isApplying, !isReconciling, !isScanningDrift,
+              !isScanningSettingsDrift, let snapshot else { return nil }
         isCapturingSettings = true
         appSettingsError = nil
         defer { isCapturingSettings = false }
@@ -620,7 +672,8 @@ final class DashboardStore: ObservableObject {
     }
 
     func compareAppSettings(onlyUnchecked: Bool = false) async {
-        guard !isComparingSettings, !isCapturingSettings, !isLoading, !isApplying, !isReconciling, !isScanningDrift,
+        guard !isComparingSettings, !isCapturingSettings, !isLoading, !isApplying, !isReconciling,
+              !isScanningDrift, !isScanningSettingsDrift,
               let catalog = snapshot?.appStateSettings else { return }
         let applications = catalog.applications.filter {
             $0.canCheckSettingsAutomatically
@@ -652,7 +705,7 @@ final class DashboardStore: ObservableObject {
         selectedPaths: [String]
     ) async -> AppSettingsCaptureResponse? {
         guard !isCapturingSettings, !isComparingSettings, !isLoading, !isApplying,
-              !isReconciling, !isScanningDrift, let snapshot else { return nil }
+              !isReconciling, !isScanningDrift, !isScanningSettingsDrift, let snapshot else { return nil }
         guard let review = settingsReviews[appId]?.response,
               review.scope == scope, review.profile == profile,
               review.supportsPropertySelection == true,
@@ -693,7 +746,7 @@ final class DashboardStore: ObservableObject {
         appId: String, scope: AppSettingsScope, profile: String?, selectedPaths: [String]
     ) async -> AppSettingsRestoreResponse? {
         guard !isCapturingSettings, !isComparingSettings, !isLoading, !isApplying,
-              !isReconciling, !isScanningDrift, let snapshot else { return nil }
+              !isReconciling, !isScanningDrift, !isScanningSettingsDrift, let snapshot else { return nil }
         guard let review = settingsReviews[appId]?.response,
               review.scope == scope, review.profile == profile, review.supportsPropertySelection == true,
               review.comparison?.allows(selectedPaths, restoring: true) == true,
@@ -714,6 +767,7 @@ final class DashboardStore: ObservableObject {
             isCapturingSettings = false
             guard response.success else { return nil }
             _ = await previewAppSettings(appId: appId, scope: scope, profile: profile, confirmReviewedText: false)
+            await scanAppSettingsDrift()
             return response
         } catch {
             isCapturingSettings = false

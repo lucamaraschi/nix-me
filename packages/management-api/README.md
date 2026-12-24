@@ -57,6 +57,12 @@ another source wins and identifies the value already saved to that destination.
 Restore requires the harness to be enabled and writes only the selected,
 restorable effective values to this Mac, without changing configuration files.
 
+Overview uses the read-only `settings-drift-scan` with an ordered `appIds` list.
+It evaluates the desired manifest once and returns a machine-scope preview or
+an error for each app. Automatic callers must select only installed apps with
+allowlisted settings that do not require explicit read approval. The scan never
+requests reviewed source text or writes any preferences or configuration files.
+
 Comparison results are session-local and cleared
 when refreshing or changing destination. Git status is last-known upstream data,
 not evidence of a network fetch or successful publishing.

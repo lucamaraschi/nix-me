@@ -44,16 +44,15 @@ struct SettingsDriftView: View {
     @State private var checkedSnapshot: String?
 
     private var catalog: AppStateSettingsCatalog? { store.snapshot?.appStateSettings }
-    private var applications: [AppStateSettingsApplication] {
-        (catalog?.applications ?? []).filter { $0.installed && $0.capturable && $0.privateState == nil }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    private var summary: AppSettingsDriftSummary { store.settingsDriftSummary }
+    private var applications: [AppStateSettingsApplication] { summary.affected + summary.available.filter { summary.differences(for: $0.id) == 0 } }
     private var application: AppStateSettingsApplication? { applications.first { $0.id == appID } }
     private var target: AppSettingsTarget { .init(scope: scope, profile: profile, hostname: hostname) }
     private var busy: Bool { operation != nil || store.settingsDriftActionBlocked }
     private var displayedReview: AppSettingsCaptureResponse? {
-        guard review?.appId == appID, review?.destination == target.destination else { return nil }
-        return review
+        let candidate = review ?? store.settingsDriftResults[appID]?.review
+        guard candidate?.appId == appID, candidate?.destination == target.destination else { return nil }
+        return candidate
     }
 
     var body: some View {
@@ -64,7 +63,7 @@ struct SettingsDriftView: View {
                     .foregroundStyle(.secondary)
                 if let application {
                     controls(application)
-                    if let error {
+                    if let error = error ?? store.settingsDriftResults[appID]?.error {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(OxidePalette.amber)
                             .textSelection(.enabled)
                     }
@@ -73,6 +72,8 @@ struct SettingsDriftView: View {
                     }
                     if let operation {
                         HStack { ProgressView().controlSize(.small); Text(operation) }
+                    } else if store.isScanningSettingsDrift {
+                        HStack { ProgressView().controlSize(.small); Text("Checking app settings…") }
                     }
                     if let review = displayedReview, let comparison = review.comparison {
                         if review.effectiveSettingsEnabled == false {
@@ -109,13 +110,17 @@ struct SettingsDriftView: View {
             }
         }
         .onAppear {
-            if application == nil { appID = applications.first?.id ?? "" }
+            if application == nil {
+                let focus = applications.first { $0.id == store.settingsDriftFocusAppID }
+                appID = focus?.id ?? summary.firstAppID ?? ""
+            }
         }
         .onChange(of: applications.map(\.id)) { _, ids in
             if !ids.contains(appID) { appID = ids.first ?? "" }
         }
         .onChange(of: appID) { _, _ in resetReview() }
         .onChange(of: target) { _, _ in resetReview() }
+        .onChange(of: displayedReview?.reviewToken) { _, _ in selected = [] }
         .onChange(of: store.snapshot?.generatedAt) { _, newSnapshot in
             if operation == nil && newSnapshot != checkedSnapshot { resetReview() }
         }
@@ -136,7 +141,10 @@ struct SettingsDriftView: View {
         let access = AppSettingsReadAccess(application: application, approved: store.approvedSettingsAppIDs.contains(appID))
         return HStack(spacing: 18) {
             Picker("Application", selection: $appID) {
-                ForEach(applications) { Text($0.name).tag($0.id) }
+                ForEach(applications) { app in
+                    let count = summary.differences(for: app.id)
+                    Text(count > 0 ? "\(app.name) (\(count) different)" : app.name).tag(app.id)
+                }
             }.fixedSize()
             Picker("Save to", selection: $scope) {
                 Text("This Mac").tag(AppSettingsScope.machine)

@@ -137,9 +137,8 @@ run_settings_effective() {
   settings_effective "$app_id" "$hostname" "$engine"
 }
 
-settings_effective() {
-  local app_id="$1" hostname="$2" engine="$3" manifest recipe
-  local -a recipe_args
+settings_manifest() {
+  local hostname="$1" manifest
   if [[ ! "$hostname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     jq -n '{schemaVersion:1,error:{code:"invalid_configuration",message:"The hostname failed validation."}}'
     return 78
@@ -154,6 +153,15 @@ settings_effective() {
     jq -n '{schemaVersion:1,error:{code:"configuration_unavailable",message:"Could not evaluate the ordered settings files for this Mac. Check the selected checkout and try again."}}'
     return 78
   fi
+  printf '%s\n' "$manifest"
+}
+
+settings_effective() {
+  local app_id="$1" hostname="$2" engine="$3" manifest="${4:-}" recipe
+  local -a recipe_args
+  if [[ -z "$manifest" ]]; then
+    manifest="$(settings_manifest "$hostname")" || { printf '%s\n' "$manifest"; return 78; }
+  fi
   recipe_args=(--recipe "$CONFIG_DIR/packages/app-state/recipes")
   if jq -e '.recipeFiles | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' \
     >/dev/null 2>&1 <<<"$manifest"; then
@@ -167,6 +175,30 @@ settings_effective() {
     jq -n '{schemaVersion:1,error:{code:"provenance_unavailable",message:"Could not resolve these settings. A values file may be invalid or the app-state engine may need an update."}}'
     return 4
   fi
+}
+
+scan_settings_drift() {
+  local payload hostname manifest id request report
+  payload="$(cat)"
+  if ! jq -e '.appIds | type == "array" and length > 0 and (length == (unique | length)) and
+    all(.[]; type == "string" and test("^[a-z0-9][a-z0-9-]*$"))' >/dev/null 2>&1 <<<"$payload"; then
+    jq -n '{schemaVersion:1,error:{code:"invalid_request",message:"Choose valid app integrations to scan."}}'
+    return 65
+  fi
+  hostname="${NIX_ME_HOSTNAME:-$(hostname -s | tr "[:upper:]" "[:lower:]")}"
+  manifest="$(settings_manifest "$hostname")" || { printf '%s\n' "$manifest"; return 78; }
+  (
+    while IFS= read -r id; do
+      request="$(jq -cn --arg appId "$id" '{appId:$appId,scope:"machine"}')" || exit 5
+      report="$(action=settings-drift-preview run_app_settings preview effective "$manifest" <<<"$request")" || true
+      jq -cRs --arg appId "$id" '
+        (fromjson? // {}) as $result |
+        if $result.action == "settings-drift-preview" and $result.success == true and $result.appId == $appId
+        then {appId:$appId,review:$result}
+        else {appId:$appId,error:($result.error.message // "Could not compare settings for this app.")}
+        end' <<<"$report" || exit 5
+    done < <(jq -r '.appIds[]' <<<"$payload")
+  ) | jq -s '{schemaVersion:1,results:.}'
 }
 
 run_app_settings() {
@@ -225,7 +257,7 @@ run_app_settings() {
     return 78
   fi
   if [[ "$baseline" == "effective" ]]; then
-    if ! effective="$(settings_effective "$app_id" "$host_name" "$engine")"; then
+    if ! effective="$(settings_effective "$app_id" "$host_name" "$engine" "${3:-}")"; then
       printf '%s\n' "$effective"
       return 4
     fi
@@ -1039,6 +1071,10 @@ if [[ "$action" == "settings-effective" ]]; then
 fi
 
 case "$action" in
+  settings-drift-scan)
+    scan_settings_drift
+    exit $?
+    ;;
   settings-drift-preview|settings-drift-save|settings-drift-restore)
     run_app_settings "${action#settings-drift-}" effective
     exit $?
