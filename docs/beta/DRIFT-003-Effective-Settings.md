@@ -38,3 +38,12 @@ After running the base fixture, run `bash tests/vm/test-app-settings-changes.sh
 prepare` with the same disposable-guest guard. Run it with `saved` and then
 `restored` after the matching native actions to verify the file and preferences.
 No system generation was applied and no non-disposable host was targeted.
+
+## Overview: Count and Shortcut
+
+In a fresh Tart guest with the same fixture, Overview detected three differences
+in one app. Review Differences opened Changes > App Settings with Rectangle
+selected and the compared values already visible. After saving Gaps, the
+Overview count dropped to two; after restoring Hide menu bar icon from the
+work profile, it dropped to one. The shared Top snap margin remained unset.
+These checks use a fixture manifest for app settings, not an activated system.

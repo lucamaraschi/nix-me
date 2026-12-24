@@ -210,6 +210,24 @@ struct AppSettingsComparison: Codable {
     }
 }
 
+struct AppSettingsDriftScanResult: Decodable {
+    let appId: String
+    var review: AppSettingsCaptureResponse? = nil
+    var error: String? = nil
+
+    var isIncomplete: Bool {
+        guard let review, let comparison = review.comparison else { return true }
+        return comparison.properties.isEmpty || comparison.preservedCount > 0
+            || comparison.properties.contains { $0.status == .preserved }
+            || review.skipped.contains { $0.kind != "manual" && !["no_declared_values", "file_missing"].contains($0.code) }
+    }
+}
+
+private struct AppSettingsDriftScanResponse: Decodable {
+    let schemaVersion: Int
+    let results: [AppSettingsDriftScanResult]
+}
+
 struct AppSettingsProperty: Codable, Identifiable {
     enum Status: String, Codable {
         case notSaved, different, matching, preserved, missingLocally
@@ -848,6 +866,20 @@ struct ManagementActionClient {
             throw ManagementAPIError.invalidResponse("Unsupported effective-settings response version.")
         }
         return result
+    }
+
+    func scanSettingsDrift(appIDs: [String], hostname: String) async throws -> [String: AppSettingsDriftScanResult] {
+        let data = try await run(
+            action: actionExecutable, command: "settings-drift-scan",
+            request: try JSONEncoder().encode(["appIds": appIDs]),
+            additionalEnvironment: ["NIX_ME_HOSTNAME": hostname]
+        )
+        let report = try JSONDecoder().decode(AppSettingsDriftScanResponse.self, from: data)
+        guard report.schemaVersion == 1, Set(appIDs).count == appIDs.count,
+              report.results.map(\.appId) == appIDs else {
+            throw ManagementAPIError.invalidResponse("The app settings scan returned unexpected apps.")
+        }
+        return Dictionary(uniqueKeysWithValues: report.results.map { ($0.appId, $0) })
     }
 
     func saveSettings(

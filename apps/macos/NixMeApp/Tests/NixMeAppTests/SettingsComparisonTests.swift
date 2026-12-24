@@ -16,11 +16,38 @@ final class SettingsComparisonTests: XCTestCase {
             """#
         let review = try JSONDecoder().decode(AppSettingsCaptureResponse.self, from: Data(fixture.utf8))
         XCTAssertEqual(review.comparison?.differenceCount, 1)
+        let app = try application(sources: [])
+        let summary = AppSettingsDriftSummary(
+            applications: [app], results: [app.id: .init(appId: app.id, review: review)]
+        )
+        XCTAssertEqual(summary.differenceCount, 1)
+        XCTAssertEqual(summary.firstAppID, app.id)
+        XCTAssertEqual(summary.affected.map(\.id), [app.id])
+        XCTAssertEqual(summary.incompleteCount, 0)
         XCTAssertNil(SettingsDriftSelection(review: review, target: target(.machine), paths: ["/gapSize"], restoring: false))
         XCTAssertNil(SettingsDriftSelection(review: review, target: target(.shared), paths: ["/gapSize"], restoring: true))
         let restore = SettingsDriftSelection(review: review, target: target(.machine), paths: ["/gapSize"], restoring: true)
         XCTAssertEqual(restore?.token, "review")
         XCTAssertEqual(restore?.properties.first?.effectiveSource?.profile, "work")
+    }
+
+    func testOverviewDriftDistinguishesUncheckedFailureAndApproval() throws {
+        let app = try application(sources: [])
+        let unchecked = AppSettingsDriftSummary(applications: [app], results: [:])
+        XCTAssertEqual(unchecked.uncheckedCount, 1)
+        let failed = AppSettingsDriftSummary(
+            applications: [app], results: [app.id: .init(appId: app.id, error: "Cannot read")]
+        )
+        XCTAssertEqual(failed.differenceCount, 0)
+        XCTAssertEqual(failed.incompleteCount, 1)
+        XCTAssertEqual(failed.uncheckedCount, 0)
+
+        let needsApproval = try application(sources: [], requiresConfirmation: true)
+        let privateApp = try application(sources: [], privateState: true)
+        let restricted = AppSettingsDriftSummary(applications: [needsApproval, privateApp], results: [:])
+        XCTAssertTrue(restricted.automatic.isEmpty)
+        XCTAssertEqual(restricted.manualCount, 1)
+        XCTAssertEqual(restricted.firstAppID, needsApproval.id)
     }
 
     func testSaveAndRestoreAllowOnlyEligibleProperties() throws {

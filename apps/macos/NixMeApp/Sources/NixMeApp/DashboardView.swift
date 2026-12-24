@@ -203,6 +203,7 @@ struct DashboardView: View {
             || store.isSavingProject || store.isConfiguring || store.isCapturingSettings || store.isEnablingHarness
             || store.isComparingSettings
             || store.isReconciling || store.isScanningDrift
+            || store.isScanningSettingsDrift
     }
 
     @ViewBuilder
@@ -211,10 +212,12 @@ struct DashboardView: View {
         case .overview:
             OverviewView(
                 snapshot: snapshot,
-                settingsScope: store.settingsScope,
-                settingsProfile: store.settingsProfile,
-                settingsReviews: store.settingsReviews,
-                openAppSettings: { store.selectedSection = .harness },
+                settingsDrift: store.settingsDriftSummary,
+                isScanningSettingsDrift: store.isScanningSettingsDrift,
+                settingsDriftError: store.settingsDriftScanError,
+                canScanSettingsDrift: !store.settingsDriftActionBlocked,
+                scanSettingsDrift: { Task { await store.scanAppSettingsDrift() } },
+                reviewSettingsDrift: store.openSettingsDrift,
                 openRepository: store.openConfiguration,
                 openSoftware: { scope in
                     softwareScope = scope
@@ -256,7 +259,8 @@ struct DashboardView: View {
                 settings: snapshot.appStateSettings,
                 hostname: snapshot.host.hostname,
                 configurationApplyState: snapshot.configuration.applyState,
-                isCapturing: store.isCapturingSettings || store.isComparingSettings || store.isApplying || store.isLoading,
+                isCapturing: store.isCapturingSettings || store.isComparingSettings || store.isApplying
+                    || store.isLoading || store.isScanningSettingsDrift,
                 isEnabling: store.isEnablingHarness,
                 isApplying: store.isApplying,
                 harnessNotice: store.harnessNotice,
@@ -315,7 +319,7 @@ struct DashboardView: View {
                         retryApply: { Task { await store.applyConfiguration() } },
                         dismissApplyOperation: store.dismissApplyOperation,
                         copyApplyDiagnostics: store.copyApplyDiagnostics
-                    ).disabled(store.isReconciling || store.isScanningDrift)
+                    ).disabled(store.isReconciling || store.isScanningDrift || store.isScanningSettingsDrift)
                 }
             }.navigationTitle("Changes")
         case .projects:
@@ -617,10 +621,12 @@ private struct SidebarRow: View {
 
 private struct OverviewView: View {
     let snapshot: ManagementSnapshot
-    let settingsScope: AppSettingsScope
-    let settingsProfile: String
-    let settingsReviews: [String: AppSettingsReview]
-    let openAppSettings: () -> Void
+    let settingsDrift: AppSettingsDriftSummary
+    let isScanningSettingsDrift: Bool
+    let settingsDriftError: String?
+    let canScanSettingsDrift: Bool
+    let scanSettingsDrift: () -> Void
+    let reviewSettingsDrift: () -> Void
     let openRepository: () -> Void
     let openSoftware: (SoftwareScope) -> Void
     let openUpdates: () -> Void
@@ -663,10 +669,12 @@ private struct OverviewView: View {
                     spacing: 16
                 ) {
                     SettingsOverviewCard(
-                        catalog: snapshot.appStateSettings,
-                        target: AppSettingsTarget(scope: settingsScope, profile: settingsProfile, hostname: snapshot.host.hostname),
-                        reviews: settingsReviews,
-                        openSettings: openAppSettings
+                        summary: settingsDrift,
+                        isScanning: isScanningSettingsDrift,
+                        error: settingsDriftError,
+                        canScan: canScanSettingsDrift,
+                        scan: scanSettingsDrift,
+                        openChanges: reviewSettingsDrift
                     )
                     SoftwareOverviewCard(snapshot: snapshot, openSoftware: openSoftware)
                     UpdatesOverviewCard(snapshot: snapshot, openUpdates: openUpdates)

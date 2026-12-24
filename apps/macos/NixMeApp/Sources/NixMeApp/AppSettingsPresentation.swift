@@ -78,6 +78,31 @@ enum AppSettingsReviewPhase {
     case unreviewed, empty, failed, needsUpdate, ready, unchanged, saved
 }
 
+struct AppSettingsDriftSummary {
+    let applications: [AppStateSettingsApplication]
+    let results: [String: AppSettingsDriftScanResult]
+
+    var available: [AppStateSettingsApplication] {
+        applications.filter { $0.installed && $0.capturable && $0.privateState == nil }
+            .sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+    }
+
+    var automatic: [AppStateSettingsApplication] { available.filter(\.canCheckSettingsAutomatically) }
+    var manualCount: Int { available.count - automatic.count }
+    var uncheckedCount: Int { automatic.count(where: { results[$0.id] == nil }) }
+    var incompleteCount: Int { automatic.count(where: { results[$0.id]?.isIncomplete == true }) }
+    var affected: [AppStateSettingsApplication] { automatic.filter { differences(for: $0.id) > 0 } }
+    var differenceCount: Int { affected.reduce(0) { $0 + differences(for: $1.id) } }
+    var firstAppID: String? { affected.first?.id ?? automatic.first?.id ?? available.first?.id }
+
+    func differences(for appID: String) -> Int {
+        results[appID]?.review?.comparison?.differenceCount ?? 0
+    }
+}
+
 struct AppSettingsDetailSummary {
     let application: AppStateSettingsApplication
     let target: AppSettingsTarget
