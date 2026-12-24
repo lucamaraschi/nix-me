@@ -92,8 +92,8 @@ struct AppSettingsDriftSummary {
 
     var automatic: [AppStateSettingsApplication] { available.filter(\.canCheckSettingsAutomatically) }
     var manualCount: Int { available.count - automatic.count }
-    var uncheckedCount: Int { automatic.count(where: { results[$0.id] == nil }) }
-    var incompleteCount: Int { automatic.count(where: { results[$0.id]?.isIncomplete == true }) }
+    var uncheckedCount: Int { automatic.filter { results[$0.id] == nil }.count }
+    var incompleteCount: Int { automatic.filter { results[$0.id]?.isIncomplete == true }.count }
     var affected: [AppStateSettingsApplication] { automatic.filter { differences(for: $0.id) > 0 } }
     var differenceCount: Int { affected.reduce(0) { $0 + differences(for: $1.id) } }
     var firstAppID: String? { affected.first?.id ?? automatic.first?.id ?? available.first?.id }
