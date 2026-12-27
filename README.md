@@ -799,6 +799,17 @@ make build     # Build without applying
 make help      # Show all commands
 ```
 
+### Automatic Nix cleanup on macOS
+
+After applying the configuration, launchd runs `nix-store --gc` daily at
+03:15 local time. If the Mac is asleep, launchd runs the missed job on wake.
+It removes only unreachable store paths. Installed software and rollback
+generations remain protected. Unreferenced build outputs may need rebuilding.
+
+Check the job with `sudo launchctl print system/org.nix-me.gc`. To disable
+it on one Mac, set `nixMe.garbageCollection.enable = false;` in its host
+configuration and apply again.
+
 ---
 
 ## Contributing
