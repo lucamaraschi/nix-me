@@ -369,7 +369,7 @@ struct ManagementActionClient {
     }
 
     func machineDrift<T: Decodable>(
-        _ command: String, hostname: String, request: MachineDriftRequest? = nil,
+        _ command: String, hostname: String, request: (any Encodable)? = nil,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) async throws -> T {
         let executable = ManagementBackend.executable(named: "nix-me-drift", configurationDirectory: configurationDirectory)

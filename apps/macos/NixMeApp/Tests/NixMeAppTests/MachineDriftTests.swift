@@ -2,6 +2,20 @@ import XCTest
 @testable import NixMeApp
 
 final class MachineDriftTests: XCTestCase {
+    func testDirectoryDriftCountsOnlyManagedChanges() throws {
+        let json = #"""
+        {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",
+         "items":[],"warnings":[],"directories":[{"path":".config/demo","recursive":true,
+         "files":[{"id":"one","path":"nested/theme","change":"modified"},{"id":"two","path":"size","change":"missing"}],
+         "localOnly":["local"],"unchecked":1}]}
+        """#
+        let plan = try JSONDecoder().decode(MachineDriftPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.differenceCount, 2)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertEqual(plan.directories?.first?.localOnly, ["local"])
+        XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).needsAttention)
+    }
+
     func testVersionsCountOnlyLiveDifferencesAndAreNotSelectable() throws {
         let json = #"""
         {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",

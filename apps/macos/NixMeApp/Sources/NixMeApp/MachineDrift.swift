@@ -13,15 +13,38 @@ struct MachineDriftPlan: Decodable {
     var publication: MachineDriftPublication? = nil
     var destinations: [MachineDriftDestination]? = nil
     var nixVersions: [NixVersionComparison]? = nil
+    var directories: [ManagedDirectory]? = nil
+
+    var directoryDifferenceCount: Int {
+        (directories ?? []).reduce(0) { $0 + $1.files.count }
+    }
 
     var differenceCount: Int {
-        items.count + (nixVersions ?? []).filter { $0.status == .different }.count
+        items.count + directoryDifferenceCount + (nixVersions ?? []).filter { $0.status == .different }.count
     }
 
     var summary: String {
         if differenceCount == 0 { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
         return "\(differenceCount) local difference\(differenceCount == 1 ? "" : "s") to review"
     }
+}
+
+struct ManagedDirectory: Decodable, Identifiable {
+    struct File: Decodable, Identifiable {
+        let id: String
+        let path: String
+        let change: String
+    }
+    let path: String
+    let recursive: Bool
+    let files: [File]
+    let localOnly: [String]
+    let unchecked: Int
+    var id: String { path }
+}
+
+struct DirectoryDiff: Decodable {
+    let difference: String
 }
 
 struct NixVersionComparison: Decodable, Identifiable {

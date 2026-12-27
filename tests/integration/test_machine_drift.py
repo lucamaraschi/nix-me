@@ -322,6 +322,108 @@ class MachineDriftTests(unittest.TestCase):
         with self.assertRaisesRegex(drift.DriftError, "symbolic link"):
             self.service.prepare(dict(self.request("formula:extra"), destinationID="profile:dev"))
 
+    def directory(self, recursive=False):
+        source = self.store / "directory"
+        source.mkdir()
+        (source / "nested").mkdir()
+        (source / "nested/file").write_text("original\n")
+        (source / "missing").write_text("keep\n")
+        target = self.home / ".config/demo"
+        target.parent.mkdir()
+        self.manifest["managedFiles"].append({"name": "directory", "target": ".config/demo",
+                                              "source": str(source), "recursive": recursive})
+        self.applied.write_text(json.dumps(self.manifest))
+        return target, source
+
+    def test_linked_directory_and_local_replacement(self):
+        target, source = self.directory()
+        target.symlink_to(source)
+        self.assertEqual(self.service.scan()["directories"][0]["files"], [])
+        target.unlink()
+        (target / "nested").mkdir(parents=True)
+        (target / "nested/file").write_text("edited\n")
+        (target / "local").write_text("never read this")
+        plan = self.service.scan()
+        directory = plan["directories"][0]
+        self.assertEqual(directory["localOnly"], ["local"])
+        self.assertEqual([f["change"] for f in directory["files"]], ["missing", "modified"])
+        self.assertNotIn("edited", json.dumps(plan))
+        for file, text in zip(directory["files"], ["-keep", "+edited"]):
+            request = {"id": file["id"], "token": plan["token"]}
+            self.assertIn(text, self.service.scan(request)["difference"])
+            with self.assertRaises(drift.DriftError):
+                self.service.selected({"ids": [file["id"]], "token": plan["token"]})
+        (target / "nested/file").write_text("changed again")
+        with self.assertRaisesRegex(drift.DriftError, "Scan again"):
+            self.service.scan(request)
+        self.assertEqual((target / "nested/file").read_text(), "changed again")
+
+    def test_recursive_directory_excludes_private_unsafe_and_unreadable_entries(self):
+        target, source = self.directory(True)
+        (target / "nested").mkdir(parents=True)
+        (target / "nested/file").symlink_to(source / "nested/file")
+        (target / "missing").symlink_to(self.home / "private")
+        (self.home / "private").write_text("foreign text")
+        (source / ".ssh").mkdir()
+        (source / "token").write_text("apiKey=private-value")
+        (source / "binary").write_bytes(b"\x00")
+        (source / "unsafe").symlink_to(self.home / "private")
+        (target / "local").write_text("local only")
+        plan = self.service.scan()
+        directory = plan["directories"][0]
+        self.assertEqual(directory["files"], [])
+        self.assertEqual(directory["localOnly"], ["local"])
+        self.assertEqual(directory["unchecked"], 5)
+        self.assertNotIn("private-value", json.dumps(plan))
+        self.assertTrue(plan["warnings"])
+
+    def test_directory_type_conflicts_are_not_missing_or_local_only(self):
+        target, _ = self.directory(True)
+        (target / "missing").mkdir(parents=True)
+        (target / "missing/extra").write_text("local")
+        (target / "nested").write_text("local")
+        directory = self.service.scan()["directories"][0]
+        self.assertEqual(directory["unchecked"], 2)
+        self.assertFalse(directory["files"] or directory["localOnly"])
+
+    def test_directory_pending_edits_are_not_local_drift(self):
+        target, source = self.directory(True)
+        (target / "nested").mkdir(parents=True)
+        (target / "nested/file").symlink_to(source / "nested/file")
+        (target / "missing").symlink_to(source / "missing")
+        new = self.store / "new"
+        (new / "nested").mkdir(parents=True)
+        (new / "nested/file").write_text("new version")
+        (new / "added").write_text("new file")
+        self.manifest["managedFiles"][0]["source"] = str(new)
+        directory = self.service.scan()["directories"][0]
+        self.assertFalse(directory["files"] or directory["localOnly"] or directory["unchecked"])
+
+    def test_directory_unavailable_source_and_foreign_root_are_not_selectable(self):
+        target, source = self.directory()
+        target.symlink_to(self.home)
+        plan = self.service.scan()
+        self.assertFalse(plan["directories"])
+        self.assertTrue(any("managed directory" in warning for warning in plan["warnings"]))
+        self.manifest["managedFiles"][0]["source"] = str(self.store / "unbuilt")
+        plan = self.service.scan()
+        self.assertFalse(plan["directories"])
+        self.assertFalse(any(item["kind"] == "file" for item in plan["items"]))
+
+    def test_directory_private_local_contents_and_scan_limits(self):
+        target, source = self.directory(True)
+        target.mkdir()
+        (target / "missing").write_text("password=private-value")
+        (target / ".env").write_text("local")
+        directory = self.service.scan()["directories"][0]
+        self.assertEqual(directory["unchecked"], 2)
+        self.assertFalse(directory["localOnly"])
+        self.assertEqual([f["path"] for f in directory["files"]], ["nested/file"])
+        with patch.object(drift, "MAX_DIRECTORY_ENTRIES", 1):
+            plan = self.service.scan()
+            self.assertFalse(plan["directories"])
+            self.assertTrue(plan["warnings"])
+
     def test_dependencies_and_aliases_are_not_stray_packages(self):
         self.inventory["formulae"][0]["name"] = "new-git"
         self.inventory["formulae"][0]["aliases"] = ["git"]

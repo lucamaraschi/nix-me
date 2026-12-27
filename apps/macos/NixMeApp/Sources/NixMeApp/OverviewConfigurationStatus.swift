@@ -19,7 +19,9 @@ struct OverviewConfigurationStatus {
         }
         return State(
             title: plan.summary,
-            detail: plan.differenceCount > plan.items.count
+            detail: plan.directoryDifferenceCount > 0
+                ? "Managed directory files differ. Open Changes to see read-only diffs."
+                : plan.differenceCount > plan.items.count
                 ? "Pinned Nix outputs differ. Review expected and installed versions in Changes."
                 : plan.warnings.isEmpty
                 ? "Keep selected changes in the configuration, or restore them on this Mac."

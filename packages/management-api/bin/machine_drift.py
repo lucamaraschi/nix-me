@@ -23,9 +23,11 @@ import tempfile
 import uuid
 
 MAX_TEXT = 512 * 1024
+MAX_DIRECTORY_ENTRIES = 2000
+MAX_DIRECTORY_BYTES = 16 * 1024 * 1024
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@+._/-]*$")
 HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-PRIVATE = re.compile(r"(^|/)(\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|credentials[^/]*|secrets?[^/]*|auth\.json|.*\.key)(/|$)", re.I)
+PRIVATE = re.compile(r"(^|/)(\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[^/]*)?|credentials[^/]*|secrets?[^/]*|auth\.json|.*\.key)(/|$)", re.I)
 SECRET = re.compile(r"-----BEGIN .*PRIVATE KEY-----|(?:password|api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret)[\"']?\s*[=:]\s*[\"']?[^\s\"'$}]{2,}|(?:ghp_|github_pat_|sk-)[A-Za-z0-9_\-]{16,}", re.I)
 
 
@@ -190,6 +192,148 @@ def nix_version_rows(desired, applied, references):
     return rows
 
 
+class DirectoryComparison:
+    """Compare declared leaves only. Never read local-only files or follow foreign links."""
+    def __init__(self, store_root, preview_id):
+        self.store_root = store_root
+        self.preview_id = preview_id
+        self.preview = None
+        self.entries = 0
+        self.remaining = MAX_DIRECTORY_BYTES
+        self.evidence = {}
+
+    def walk(self, root, relative, expected, previous):
+        files, skipped = {}, set()
+        if root is None:
+            return files, skipped
+
+        def visit(directory, prefix):
+            try:
+                with os.scandir(directory) as children:
+                    for child in children:
+                        self.entries += 1
+                        if self.entries > MAX_DIRECTORY_ENTRIES:
+                            raise DriftError("Directory scan limit reached")
+                        key = prefix + child.name
+                        path = root / key
+                        try:
+                            if PRIVATE.search(relative + "/" + key) or not key.isprintable():
+                                skipped.add(key)
+                            elif child.is_symlink():
+                                # Recursive Home Manager links must resolve to this exact leaf.
+                                resolved = path.resolve(strict=True)
+                                if resolved in (expected.get(key), previous.get(key)):
+                                    files[key] = resolved
+                                else:
+                                    skipped.add(key)
+                            elif child.is_dir(follow_symlinks=False):
+                                if key in expected or key in previous:
+                                    skipped.add(key)
+                                    continue
+                                with self.open_directory(child.name, directory) as subdir:
+                                    visit(subdir, key + "/")
+                            elif child.is_file(follow_symlinks=False):
+                                files[key] = path
+                            else:
+                                skipped.add(key)
+                        except (OSError, RuntimeError):
+                            skipped.add(key)
+            except OSError:
+                skipped.add(prefix.rstrip("/"))
+        with self.open_directory(root) as directory:
+            visit(directory, "")
+        return files, skipped
+
+    @staticmethod
+    @contextlib.contextmanager
+    def open_directory(path, parent=None):
+        fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+    def read(self, path):
+        # Reopen by descriptor so a replaced parent cannot redirect the read.
+        with contextlib.ExitStack() as stack:
+            parent = stack.enter_context(self.open_directory(path.anchor))
+            for part in path.parts[1:-1]:
+                parent = stack.enter_context(self.open_directory(part, parent))
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            stream = stack.enter_context(os.fdopen(fd, "rb"))
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > min(MAX_TEXT, self.remaining):
+                raise ValueError("Unsupported size or type")
+            data = stream.read(info.st_size + 1)
+            if len(data) != info.st_size or b"\0" in data:
+                raise ValueError("Not stable text")
+            self.remaining -= len(data)
+            text = data.decode()
+            if SECRET.search(text):
+                raise ValueError("Private content")
+            return text, bool(info.st_mode & 0o111)
+
+    def compare(self, relative, target, source, baseline, recursive):
+        result = {"path": relative, "recursive": recursive, "files": [], "localOnly": [], "unchecked": 0}
+        source = source.resolve(strict=True)
+        old = None
+        if baseline:
+            old = Path(baseline["source"]).resolve(strict=True)
+            if not str(old).startswith(self.store_root) or not old.is_dir():
+                raise DriftError("Applied source unavailable")
+        expected, skipped = self.walk(source, relative, {}, {})
+        previous = expected if old == source else {}
+        if old and old != source:
+            previous, unavailable = self.walk(old, relative, {}, {})
+            skipped.update(unavailable)
+        try:
+            mode = target.lstat().st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is None:
+            actual = {}
+        elif stat.S_ISLNK(mode):
+            linked = target.resolve(strict=True)
+            if linked not in (source, old):
+                raise DriftError("Foreign directory link")
+            actual = expected if linked == source else previous
+        elif stat.S_ISDIR(mode):
+            actual, unavailable = self.walk(target, relative, expected, previous)
+            skipped.update(unavailable)
+        else:
+            raise DriftError("Not a directory")
+
+        for key in expected:
+            for parent in Path(key).parents:
+                if str(parent) in actual:
+                    skipped.add(str(parent))
+        def excluded(key):
+            return any(not prefix or key == prefix or key.startswith(prefix + "/") for prefix in skipped)
+        for key in sorted(expected):
+            if excluded(key) or (old and key not in previous):
+                continue
+            try:
+                wanted = self.read(expected[key])
+                live = self.read(actual[key]) if key in actual else None
+                if live == wanted:
+                    continue
+                if old and old != source and live == self.read(previous[key]):
+                    continue
+                identity = digest([relative, key])
+                self.evidence[identity] = digest([wanted, live])
+                result["files"].append({"id": identity, "path": key, "change": "missing" if live is None else "modified"})
+                if identity == self.preview_id:
+                    lines = difflib.unified_diff(wanted[0].splitlines(), live[0].splitlines() if live else [],
+                                                 fromfile="Configuration", tofile="This Mac" if live else "/dev/null", lineterm="")
+                    self.preview = "\n".join(lines) or ("File missing on this Mac." if live is None else
+                        "Only line endings differ." if wanted[0] != live[0] else "Executable permission differs.")
+            except (OSError, ValueError):
+                skipped.add(key)
+        result["localOnly"] = sorted(key for key in actual.keys() - expected.keys() - previous.keys() if not excluded(key))
+        result["unchecked"] = len(skipped)
+        return result
+
+
 class DriftService:
     def __init__(self, checkout, host, home=None, applied_path=None, runner=run, store_root="/nix/store", support_template=None):
         self.checkout = Path(checkout).resolve()
@@ -319,7 +463,7 @@ class DriftService:
             raise DriftError("The active system changed during the scan. Scan again.")
         return nix_version_rows(desired, applied, references)
 
-    def scan(self):
+    def scan(self, directory_review=None):
         desired = self.desired()
         if desired.get("host", {}).get("username") != self.home.name:
             raise DriftError("This configuration belongs to a different user; choose this Mac's configuration.")
@@ -327,6 +471,8 @@ class DriftService:
         if applied and applied.get("host", {}).get("hostname") != self.host:
             raise DriftError("The active system belongs to another host. Apply the selected host before reviewing machine drift.")
         warnings, rows, evidence = [], [], {}
+        directories = []
+        comparison = DirectoryComparison(self.store_root, directory_review.get("id") if directory_review else None)
         coverage = {"homebrew": False, "files": []}
         versions = []
         software = desired["software"]
@@ -360,18 +506,31 @@ class DriftService:
                 continue  # Newly declared files belong to Repository -> Mac, not live drift.
             try:
                 target = file_target(self.home, relative)
+                source = Path(entry["source"])
+                resolved = source.resolve()
             except DriftError as error:
                 warnings.append(str(error))
                 continue
-            source = Path(entry["source"])
-            if not str(source).startswith(self.store_root) or not str(source.resolve()).startswith(self.store_root):
+            except (OSError, RuntimeError):
+                warnings.append("Cannot safely resolve managed file: " + relative)
+                continue
+            if not str(source).startswith(self.store_root) or not str(resolved).startswith(self.store_root):
                 warnings.append("Unmanaged file source excluded: " + relative)
+                continue
+            if not source.exists():
+                warnings.append("Build and apply the configuration to compare: " + relative)
+                continue
+            if source.is_dir():
+                try:
+                    directory = comparison.compare(relative, target, source, sources.get(relative), entry.get("recursive", False))
+                    directories.append(directory)
+                    if directory["unchecked"]:
+                        warnings.append("Private, unreadable or unsupported entries skipped in " + relative)
+                except (DriftError, OSError, RuntimeError):
+                    warnings.append("Could not safely compare managed directory: " + relative)
                 continue
             actual, expected = path_state(target, self.store_root), path_state(source, self.store_root)
             evidence[relative] = {"actual": actual, "expected": expected}
-            if source.is_dir():
-                warnings.append("Directory-managed content is not compared: " + relative)
-                continue
             if expected["type"] not in ("file", "link") or not expected.get("hash"):
                 warnings.append("Build and apply the configuration to compare: " + relative)
                 continue
@@ -428,14 +587,19 @@ class DriftService:
                 evidence["layerFiles"] = {item["path"]: path_state(self.checkout / item["path"]) for item in destinations}
             except (DriftError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
                 warnings.append("Shared destinations unavailable; saving is machine-only: " + str(error))
+        evidence["directories"] = [directories, comparison.evidence]
         token = digest({"checkout": str(self.checkout), "host": self.host, "home": str(self.home),
                         "desired": desired, "applied": applied, "evidence": evidence})
+        if directory_review is not None:
+            if directory_review.get("token") != token or comparison.preview is None:
+                raise DriftError("The file or configuration changed. Scan again before opening the diff.")
+            return {"schemaVersion": 1, "difference": comparison.preview}
         return {"schemaVersion": 1, "host": self.host, "token": token, "coverage": coverage,
                 "canKeepChanges": supported or bool(support), "needsSavingSupport": bool(support), "publication": self.publication(),
                 "configurationToken": digest([desired, applied, evidence["override"], evidence.get("hierarchy")]),
                 "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "destination": str(self.destination.relative_to(self.checkout)), "destinations": destinations,
-                "items": rows, "nixVersions": versions, "warnings": warnings}
+                "items": rows, "nixVersions": versions, "directories": directories, "warnings": warnings}
 
     def selected(self, request):
         plan = self.scan()
@@ -703,6 +867,11 @@ def main():
     service = DriftService(checkout, host, applied_path=os.environ.get("NIX_ME_APPLIED_MANIFEST"))
     if action == "scan":
         response = service.scan()
+    elif action == "directory-diff":
+        request = json.load(sys.stdin)
+        if not isinstance(request, dict) or set(request) != {"id", "token"}:
+            raise DriftError("Choose one file from the latest scan.")
+        response = service.scan(directory_review=request)
     elif action in ("preview", "prepare", "keep", "restore"):
         request = json.load(sys.stdin)
         with service.lock():
