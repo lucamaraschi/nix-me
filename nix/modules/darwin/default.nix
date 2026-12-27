@@ -7,6 +7,7 @@
     ./core.nix
     ./display.nix
     ./fonts.nix
+    ./garbage-collection.nix
     ./keyboard.nix
     ./management-api.nix
     ./machine-state.nix

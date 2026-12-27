@@ -49,6 +49,20 @@ jobs:
         run: tools/automation/check-nix-host-matrix.sh
       - name: Check flake outputs
         run: nix flake check --no-build
+      - name: Check scheduled Nix garbage collection
+        run: |
+          nix eval --raw '.#darwinConfigurations.minimal-mac.config.environment.launchDaemons."org.nix-me.gc.plist".text' |
+            plutil -convert json -o - -- - |
+            jq -e '.Label == "org.nix-me.gc" and
+                   .ProgramArguments == ["/nix/var/nix/profiles/default/bin/nix-store", "--gc"] and
+                   .StartCalendarInterval == [{"Hour": 3, "Minute": 15}] and
+                   .ProcessType == "Background" and .LowPriorityIO == true and
+                   (.RunAtLoad != true) and (.KeepAlive != true)'
+          nix eval --impure --json --expr '
+            let host = (builtins.getFlake (toString ./.)).darwinConfigurations.minimal-mac;
+                disabled = host.extendModules { modules = [{ nixMe.garbageCollection.enable = false; }]; };
+            in disabled.config.environment.launchDaemons ? "org.nix-me.gc.plist"
+          ' | jq -e 'not'
       - name: Check reviewed machine overrides
         run: nix eval --impure --json --file tests/integration/machine-state-eval.nix
       - name: Check profile boundaries and app installation
