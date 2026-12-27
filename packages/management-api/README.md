@@ -142,6 +142,16 @@ and live Nix, Homebrew, and file state. It returns `token`, `configurationToken`
 Coverage is explicit: a failed tool, unrealized source, private path, or
 unsupported directory is never equivalent to a successful comparison.
 
+The read-only `directories` array reports linked and recursive managed
+directories. Each entry includes changed managed `files`, separate `localOnly`
+names, and an `unchecked` count. Local-only contents are never read. Private
+paths, suspected credentials, foreign links, and unsupported or unreadable
+entries are excluded. The scan is bounded to 2,000 entries, 16 MiB total
+and 512 KiB per file. Only modified and missing managed files count as drift.
+To fetch a single unified diff, send `{"token":"...","id":"..."}` to
+`directory-diff` using the opaque file ID from the scan. It rechecks the
+scan and rejects stale requests. Directory IDs cannot be kept or restored.
+
 The read-only `nixVersions` array compares `nixPackageDetails[].storeOutputs`
 with direct references of the active `/run/current-system/sw` profile.
 Each package has `expected` and `installed` version arrays and a status:

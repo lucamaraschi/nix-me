@@ -196,6 +196,15 @@ final class DashboardStore: ObservableObject {
         }
     }
 
+    func directoryDiff(id: String, token: String) async throws -> String {
+        guard let plan = machineDrift, plan.token == token, let directory = client?.configurationDirectory else {
+            throw ManagementAPIError.invalidResponse("Scan again before opening this file.")
+        }
+        let result: DirectoryDiff = try await ManagementActionClient(configurationDirectory: directory)
+            .machineDrift("directory-diff", hostname: plan.host, request: ["token": token, "id": id])
+        return result.difference
+    }
+
     func previewMachineFiles(_ request: MachineDriftRequest) async throws -> MachineDriftPreview {
         guard !isReconciling, !isApplying, !isLoading, !isScanningDrift,
               let snapshot, let directory = client?.configurationDirectory else {

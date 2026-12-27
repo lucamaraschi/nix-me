@@ -66,6 +66,9 @@ struct MachineDriftView: View {
                         }.padding(16).background(OxidePalette.panel)
                     }
                     if let plan = store.machineDrift {
+                        ForEach(plan.directories ?? []) { directory in
+                            directoryPanel(directory, token: plan.token)
+                        }
                         if let versions = plan.nixVersions, !versions.isEmpty {
                             NixVersionPanel(versions: versions)
                         }
@@ -257,6 +260,31 @@ struct MachineDriftView: View {
         }.padding(16).accessibilityElement(children: .contain)
     }
 
+    private func directoryPanel(_ directory: ManagedDirectory, token: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("MANAGED DIRECTORY · READ ONLY", systemImage: "folder").oxideLabel(color: OxidePalette.green)
+            HStack {
+                Text(directory.path).font(.headline)
+                Text(directory.recursive ? "Recursive" : "Linked").foregroundStyle(.secondary)
+                Spacer()
+                Text("\(directory.files.count) changed").foregroundStyle(.secondary)
+            }
+            ForEach(directory.files) { file in
+                DirectoryFileReview(file: file, load: { try await store.directoryDiff(id: file.id, token: token) },
+                                    display: diffView).id(token + file.id)
+            }
+            if !directory.localOnly.isEmpty {
+                DisclosureGroup("Local only (\(directory.localOnly.count)) · not managed") {
+                    ForEach(directory.localOnly, id: \.self) { Text($0).font(.caption.monospaced()) }
+                }
+            }
+            if directory.unchecked > 0 {
+                Label("\(directory.unchecked) unchecked: private, unreadable or unsupported",
+                      systemImage: "exclamationmark.shield").foregroundStyle(OxidePalette.amber)
+            }
+        }.oxidePanel()
+    }
+
     private func diffView(_ text: String) -> some View {
         GeometryReader { geometry in
             ScrollView([.horizontal, .vertical]) {
@@ -303,6 +331,39 @@ struct MachineDriftView: View {
     private func perform(_ command: String) {
         guard let request else { return }
         Task { await store.reconcileMachine(command, request: request) }
+    }
+}
+
+private struct DirectoryFileReview<Content: View>: View {
+    let file: ManagedDirectory.File
+    let load: () async throws -> String
+    let display: (String) -> Content
+    @State private var expanded = false
+    @State private var difference: String?
+    @State private var error: String?
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if let difference { display(difference) }
+            else if let error { Text(error).foregroundStyle(OxidePalette.amber) }
+            else { ProgressView("Checking file…").controlSize(.small) }
+        } label: {
+            HStack {
+                Text(file.path).font(.callout.monospaced())
+                Spacer()
+                Text(file.change == "missing" ? "Missing" : "Modified").foregroundStyle(OxidePalette.amber)
+            }
+        }.task(id: expanded) {
+            difference = nil
+            error = nil
+            guard expanded else { return }
+            do {
+                let text = try await load()
+                if !Task.isCancelled { difference = text }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
     }
 }
 
