@@ -2,6 +2,23 @@ import XCTest
 @testable import NixMeApp
 
 final class MachineDriftTests: XCTestCase {
+    func testVersionsCountOnlyLiveDifferencesAndAreNotSelectable() throws {
+        let json = #"""
+        {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",
+         "items":[],"warnings":[],"nixVersions":[
+           {"name":"git","expected":["2.50"],"installed":["2.40"],"status":"pending"},
+           {"name":"jq","expected":["1.7"],"installed":["1.7"],"status":"matching"},
+           {"name":"tree","expected":["2"],"installed":[],"status":"different"},
+           {"name":"fd","expected":["10"],"installed":[],"status":"unknown"}]}
+        """#
+        let plan = try JSONDecoder().decode(MachineDriftPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.differenceCount, 1)
+        XCTAssertEqual(plan.summary, "1 local difference to review")
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertEqual(plan.nixVersions?.first?.installed, ["2.40"])
+        XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).needsAttention)
+    }
+
     func testProposalMustMatchBothSelectionAndScan() {
         let proposal = MachineDriftProposal(token: "scan", ids: ["cask:app"], proposalToken: "review", destination: "test.json", needsSavingSupport: false, files: [])
         XCTAssertTrue(proposal.matches(MachineDriftRequest(token: "scan", ids: ["cask:app"])))

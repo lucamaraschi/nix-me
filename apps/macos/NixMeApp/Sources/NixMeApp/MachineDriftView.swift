@@ -42,8 +42,8 @@ struct MachineDriftView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Save this Mac's changes to configuration").font(.title2.bold())
-                            Text("Choose what to keep and where each item belongs. Saving leaves this Mac as it is.").foregroundStyle(.secondary)
+                            Text("Machine Drift").font(.title2.bold())
+                            Text("Compare this Mac with the configuration. Only selected items can be saved or restored.").foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("Scan Again", systemImage: "arrow.clockwise") { Task { await store.scanMachineDrift() } }
@@ -66,6 +66,9 @@ struct MachineDriftView: View {
                         }.padding(16).background(OxidePalette.panel)
                     }
                     if let plan = store.machineDrift {
+                        if let versions = plan.nixVersions, !versions.isEmpty {
+                            NixVersionPanel(versions: versions)
+                        }
                         if plan.needsSavingSupport == true {
                             Label("This checkout needs saving support. The review includes those setup files; nothing is changed yet.", systemImage: "info.circle")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -89,7 +92,7 @@ struct MachineDriftView: View {
                                     }.background(OxidePalette.panel).overlay(Rectangle().stroke(OxidePalette.border))
                                 }
                             }
-                        } else {
+                        } else if plan.differenceCount == 0 {
                             Label(plan.summary, systemImage: plan.warnings.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
                                 .font(.headline).padding(.vertical, 24)
                         }
@@ -155,7 +158,7 @@ struct MachineDriftView: View {
                     }.id("configuration-review")
                     DisclosureGroup("What is checked?") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Homebrew selections and single managed dotfiles. Dependencies are excluded. Homebrew versions are not pinned; App Store apps, unmanaged files, and system preferences are not reconciled here.")
+                            Text("Nix versions are read from the active system profile. Homebrew drift checks only package presence. Available upgrades are listed under Updates. User profiles, App Store apps and unmanaged files are not checked here.")
                                 .font(.callout).foregroundStyle(.secondary)
                             Button("Review App Preferences") { store.selectedSection = .harness }
                         }.padding(.top, 8)
@@ -300,5 +303,49 @@ struct MachineDriftView: View {
     private func perform(_ command: String) {
         guard let request else { return }
         Task { await store.reconcileMachine(command, request: request) }
+    }
+}
+
+private struct NixVersionPanel: View {
+    let versions: [NixVersionComparison]
+    @State private var showMatching = false
+    private var matching: [NixVersionComparison] { versions.filter { $0.status == .matching } }
+    private var other: [NixVersionComparison] { versions.filter { $0.status != .matching } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("PINNED NIX PACKAGES · READ ONLY", systemImage: "shippingbox")
+                .oxideLabel(color: OxidePalette.green)
+            Text("Compared with the active system profile. Different builds can share a version. Homebrew upgrades are under Updates.")
+                .font(.callout).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+                GridRow {
+                    Text("Package")
+                    Text("Expected")
+                    Text("Installed")
+                    Text("Status")
+                }.font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(other) { version in row(version) }
+                if showMatching {
+                    ForEach(matching) { version in row(version) }
+                }
+            }
+            if !matching.isEmpty {
+                Button("\(showMatching ? "Hide" : "Show") \(matching.count) matching Nix \(matching.count == 1 ? "package" : "packages")",
+                       systemImage: showMatching ? "chevron.down" : "chevron.right") {
+                    showMatching.toggle()
+                }.buttonStyle(.borderless)
+            }
+        }.oxidePanel()
+    }
+
+    private func row(_ version: NixVersionComparison) -> some View {
+        GridRow {
+            Text(version.name)
+            Text(version.expected.isEmpty ? "Unavailable" : version.expected.joined(separator: ", "))
+            Text(version.installed.isEmpty ? "Unverified" : version.installed.joined(separator: ", "))
+            Text(version.status.label)
+                .foregroundStyle(version.status == .different ? OxidePalette.amber : OxidePalette.secondary)
+        }.font(.callout.monospaced()).textSelection(.enabled)
     }
 }

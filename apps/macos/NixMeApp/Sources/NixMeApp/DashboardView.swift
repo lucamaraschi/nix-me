@@ -51,7 +51,7 @@ struct DashboardView: View {
                         SidebarRow(section: .software, count: store.snapshot?.softwareItems.count)
                         SidebarRow(
                             section: .configurationChanges,
-                            count: (store.snapshot?.softwareDifferences.count ?? 0) + (store.machineDrift?.items.count ?? 0),
+                            count: (store.snapshot?.softwareDifferences.count ?? 0) + (store.machineDrift?.differenceCount ?? 0),
                             needsAttention: store.snapshot.map { $0.configuration.applyState != "current" } ?? false
                         )
                         SidebarRow(section: .updates, count: store.snapshot?.softwareUpdateCount)

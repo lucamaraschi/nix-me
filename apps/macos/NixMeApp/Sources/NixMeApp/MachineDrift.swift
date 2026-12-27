@@ -12,11 +12,35 @@ struct MachineDriftPlan: Decodable {
     var needsSavingSupport: Bool? = nil
     var publication: MachineDriftPublication? = nil
     var destinations: [MachineDriftDestination]? = nil
+    var nixVersions: [NixVersionComparison]? = nil
+
+    var differenceCount: Int {
+        items.count + (nixVersions ?? []).filter { $0.status == .different }.count
+    }
 
     var summary: String {
-        if items.isEmpty { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
-        return "\(items.count) local difference\(items.count == 1 ? "" : "s") to review"
+        if differenceCount == 0 { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
+        return "\(differenceCount) local difference\(differenceCount == 1 ? "" : "s") to review"
     }
+}
+
+struct NixVersionComparison: Decodable, Identifiable {
+    enum Status: String, Decodable {
+        case matching, pending, different, unknown
+        var label: String {
+            switch self {
+            case .matching: "Matches"
+            case .pending: "Pending apply"
+            case .different: "Output differs"
+            case .unknown: "Unverified"
+            }
+        }
+    }
+    let name: String
+    let expected: [String]
+    let installed: [String]
+    let status: Status
+    var id: String { name }
 }
 
 struct MachineDriftDestination: Decodable, Identifiable {

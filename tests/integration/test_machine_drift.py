@@ -336,6 +336,47 @@ class MachineDriftTests(unittest.TestCase):
         self.manifest["software"]["homebrew"]["formulae"] = []
         self.assertEqual([r["id"] for r in self.service.scan()["items"]], ["formula:extra"])
 
+    def test_nix_versions_use_active_outputs_not_repository_metadata_alone(self):
+        def package(name, version, *paths):
+            return {"name": name, "version": version, "fullName": name + "-" + version, "storeOutputs": paths}
+
+        jq = package("jq", "1.7", "bin", "man")
+        old = package("git", "2.40", "old")
+        new = package("git", "2.50", "new")
+        same_version = package("tree", "2.0", "rebuild")
+        desired = {"nixPackageDetails": [jq, jq, new, same_version, package("fd", "10", "fd")]}
+        applied = {"nixPackageDetails": [jq, old, package("tree", "2.0", "original"), package("fd", "10", "fd")]}
+        rows = drift.nix_version_rows(desired, applied, {"bin", "man", "old", "original"})
+        self.assertEqual([(row["name"], row["status"]) for row in rows],
+                         [("fd", "different"), ("git", "pending"), ("jq", "matching"), ("tree", "pending")])
+        self.assertEqual(rows[1]["installed"], ["2.40"])
+        self.assertEqual(rows[1]["expected"], ["2.50"])
+        self.assertEqual(rows[0]["installed"], [])
+        self.assertEqual(drift.nix_version_rows(desired, applied, {"bin"})[2]["status"], "different")
+        self.assertEqual(drift.nix_version_rows(desired, None, {"bin", "man"})[2]["status"], "matching")
+        self.assertEqual(drift.nix_version_rows(desired, None, {"old"})[1]["status"], "unknown")
+        self.assertEqual(drift.nix_version_rows({"nixPackageDetails": [old, new]}, applied, {"old"})[0]["status"], "unknown")
+
+    def test_version_scan_is_read_only_and_homebrew_updates_are_not_drift(self):
+        self.inventory["formulae"] = [self.formula("git")]
+        self.inventory["formulae"][0].update(outdated=True, versions={"stable": "2.0"})
+        self.manifest["software"]["nixPackageDetails"] = [
+            {"name": "git", "version": "2.0", "fullName": "git-2.0", "storeOutputs": ["expected"]}]
+        self.applied.write_text(json.dumps(self.manifest))
+        with patch.object(self.service, "nix_versions", side_effect=lambda wanted, active:
+                          drift.nix_version_rows(wanted, active, {"unrelated"})):
+            plan = self.service.scan()
+            self.assertEqual(plan["items"], [])
+            self.assertEqual(plan["nixVersions"][0]["status"], "different")
+            with self.assertRaises(drift.DriftError):
+                self.service.selected({"ids": ["nix:git"], "token": plan["token"]})
+        self.assertFalse(self.service.destination.exists())
+        self.assertTrue(all("info" in command for command in self.commands))
+        with patch.object(self.service, "nix_versions", side_effect=OSError("No profile")):
+            plan = self.service.scan()
+            self.assertEqual(plan["nixVersions"], [])
+            self.assertIn("Nix versions were not checked", plan["warnings"][0])
+
     def test_missing_brew_does_not_report_packages_as_removed(self):
         with patch.object(drift.shutil, "which", return_value=None):
             plan = self.service.scan()

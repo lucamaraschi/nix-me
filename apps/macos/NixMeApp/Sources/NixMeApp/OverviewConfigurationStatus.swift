@@ -19,10 +19,12 @@ struct OverviewConfigurationStatus {
         }
         return State(
             title: plan.summary,
-            detail: plan.warnings.isEmpty
+            detail: plan.differenceCount > plan.items.count
+                ? "Pinned Nix outputs differ. Review expected and installed versions in Changes."
+                : plan.warnings.isEmpty
                 ? "Keep selected changes in the configuration, or restore them on this Mac."
                 : "Some areas were not checked. Open the review for coverage details.",
-            needsAttention: !plan.items.isEmpty || !plan.warnings.isEmpty
+            needsAttention: plan.differenceCount > 0 || !plan.warnings.isEmpty
         )
     }
 

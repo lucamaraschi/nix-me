@@ -28,10 +28,18 @@ let
     let
       metadata = package.meta or { };
       packageVersion = package.version or (lib.getVersion package);
+      # Mirror buildEnv's output selection without adding dependencies to the manifest.
+      outputs =
+        if !(package.outputSpecified or false) && (metadata.outputsToInstall or null) != null
+        then map (output: package.${output}) metadata.outputsToInstall
+        else [ package ];
+      extra = lib.filter (p: p != null)
+        (map (output: package.${output} or null) config.environment.extraOutputsToInstall);
     in {
       name = package.pname or (lib.getName package);
       fullName = package.name or (lib.getName package);
       version = if packageVersion == "" then null else packageVersion;
+      storeOutputs = lib.unique (map (p: builtins.unsafeDiscardStringContext (toString p)) (outputs ++ extra));
       description = metadata.description or null;
       homepage = homepageValue (metadata.homepage or null);
       license = licenseName (metadata.license or null);
