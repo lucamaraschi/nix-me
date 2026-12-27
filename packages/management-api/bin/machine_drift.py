@@ -6,6 +6,7 @@ accepted as filesystem paths or command lines from the client.
 """
 
 import contextlib
+from collections import defaultdict
 import datetime
 import difflib
 import fcntl
@@ -147,6 +148,48 @@ def software_rows(desired, applied, installed):
     return rows
 
 
+def nix_version_rows(desired, applied, references):
+    """Only direct system-path references count, not cached builds or user profiles."""
+    def packages(software):
+        grouped = defaultdict(dict)
+        for package in software.get("nixPackageDetails") or []:
+            name = package["name"]
+            outputs = tuple(sorted(package.get("storeOutputs") or []))
+            grouped[name][(package["fullName"], package.get("version"), outputs)] = package
+        return grouped
+
+    expected = packages(desired)
+    active = packages(applied or {})
+    rows = []
+    for name, pins in sorted(expected.items()):
+        previous = active.get(name, {})
+        versions = sorted({p["version"] for p in pins.values() if p.get("version")})
+        installed = []
+        for package in previous.values():
+            paths = package.get("storeOutputs") or []
+            if paths and set(paths).intersection(references) and package.get("version"):
+                installed.append(package["version"])
+        status = "unknown"
+        if len(pins) == 1 and len(versions) == 1:
+            wanted = next(iter(pins.values()))
+            outputs = set(wanted.get("storeOutputs") or [])
+            if outputs and outputs <= references:
+                status = "matching"
+                installed = versions
+            elif len(previous) == 1:
+                baseline = next(iter(previous.values()))
+                old = set(baseline.get("storeOutputs") or [])
+                if old and outputs:
+                    if old != outputs or baseline.get("version") != versions[0]:
+                        status = "pending"
+                    else:
+                        status = "different"
+            elif applied is not None and not previous and applied.get("nixPackageDetails"):
+                status = "pending"
+        rows.append({"name": name, "expected": versions, "installed": sorted(set(installed)), "status": status})
+    return rows
+
+
 class DriftService:
     def __init__(self, checkout, host, home=None, applied_path=None, runner=run, store_root="/nix/store", support_template=None):
         self.checkout = Path(checkout).resolve()
@@ -262,6 +305,20 @@ class DriftService:
                 if any(item["id"] == layer["id"] for item in value["layers"]))
         return result
 
+    def nix_versions(self, desired, applied):
+        if not desired.get("nixPackageDetails"):
+            return []
+        profile = Path("/run/current-system/sw").resolve(strict=True)
+        if not str(profile).startswith(self.store_root):
+            raise DriftError("The active system profile is not in the Nix store.")
+        output = self.runner(["nix-store", "--query", "--references", str(profile)], timeout=15)
+        references = set(output.decode().splitlines())
+        if not references or not all(path.startswith(self.store_root) for path in references):
+            raise DriftError("Could not verify the active system profile.")
+        if Path("/run/current-system/sw").resolve(strict=True) != profile:
+            raise DriftError("The active system changed during the scan. Scan again.")
+        return nix_version_rows(desired, applied, references)
+
     def scan(self):
         desired = self.desired()
         if desired.get("host", {}).get("username") != self.home.name:
@@ -271,6 +328,15 @@ class DriftService:
             raise DriftError("The active system belongs to another host. Apply the selected host before reviewing machine drift.")
         warnings, rows, evidence = [], [], {}
         coverage = {"homebrew": False, "files": []}
+        versions = []
+        software = desired["software"]
+        if software.get("nixPackages") or software.get("nixPackageDetails"):
+            try:
+                versions = self.nix_versions(software, applied["software"] if applied else None)
+                if not versions or any(row["status"] == "unknown" for row in versions):
+                    warnings.append("Some Nix versions could not be verified from the active system profile.")
+            except (DriftError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+                warnings.append("Nix versions were not checked: " + str(error))
         brew = shutil.which("brew")
         if brew:
             try:
@@ -369,7 +435,7 @@ class DriftService:
                 "configurationToken": digest([desired, applied, evidence["override"], evidence.get("hierarchy")]),
                 "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "destination": str(self.destination.relative_to(self.checkout)), "destinations": destinations,
-                "items": rows, "warnings": warnings}
+                "items": rows, "nixVersions": versions, "warnings": warnings}
 
     def selected(self, request):
         plan = self.scan()

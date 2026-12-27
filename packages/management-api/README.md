@@ -137,10 +137,20 @@ bundles include Python in their runtime path. `NIX_ME_APPLIED_MANIFEST` may
 override `/etc/nix-me/manifest.json` for tests.
 
 `scan` compares a freshly evaluated desired manifest, the applied manifest,
-and live Homebrew/file state. It returns `token`, `configurationToken`,
+and live Nix, Homebrew, and file state. It returns `token`, `configurationToken`,
 `coverage`, `items`, `warnings`, and the machine-only save `destination`.
 Coverage is explicit: a failed tool, unrealized source, private path, or
 unsupported directory is never equivalent to a successful comparison.
+
+The read-only `nixVersions` array compares `nixPackageDetails[].storeOutputs`
+with direct references of the active `/run/current-system/sw` profile.
+Each package has `expected` and `installed` version arrays and a status:
+`matching` for verified outputs, `pending` for a changed declaration,
+`different` for an absent or incomplete unchanged pin, or `unknown` when
+the evidence is insufficient. An empty installed array is not proof of
+uninstallation. Older manifests may lack output metadata. These rows never
+enter the selectable `items` list. Homebrew drift checks presence only;
+available upgrades belong to the snapshot's `updates.homebrew`.
 
 Other commands accept JSON on stdin: `{ "token": "...", "ids": ["..."] }`.
 Select 1-100 IDs from the latest scan. The backend regenerates all paths and

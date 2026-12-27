@@ -53,6 +53,9 @@ assert files.".config/ghostty/config".text == null;
 assert files.".config/ghostty/config".executable == false;
 assert !(files ? ".claude/CLAUDE.md") || !files.".claude/CLAUDE.md".enable;
 assert manifest.reconciliationVersion == 1;
+assert builtins.all (p: p.storeOutputs != [ ] && builtins.all
+  (path: !builtins.hasContext path && builtins.match "/nix/store/.*" path != null)
+  p.storeOutputs) manifest.software.nixPackageDetails;
 assert manifest.reconciliationScopesVersion == 1;
 assert !(builtins.elem "shared-tool" (names host));
 assert builtins.elem "shared-tool" (names peer);
