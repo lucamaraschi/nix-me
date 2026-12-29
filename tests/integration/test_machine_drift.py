@@ -438,6 +438,64 @@ class MachineDriftTests(unittest.TestCase):
         self.manifest["software"]["homebrew"]["formulae"] = []
         self.assertEqual([r["id"] for r in self.service.scan()["items"]], ["formula:extra"])
 
+    def test_user_profile_inventory_is_separate_and_read_only(self):
+        profile = self.store / "profile"
+        profile.mkdir()
+        (self.home / ".nix-profile").symlink_to(profile)
+        (profile / "manifest.json").write_text("{}")
+        software = self.manifest["software"]
+        software["nixPackageDetails"] = [
+            {"name": "demo", "fullName": "demo-2.0", "version": "2.0", "storeOutputs": ["system"]}]
+        self.inventory["formulae"] = [self.formula("git")]
+        def entry(name, active=True):
+            return {"storePaths": [str(self.store / ("hash-" + name))], "active": active}
+        data = {"elements": {"alias": entry("demo-1.0"), "local": entry("my-tool-9"),
+                             "inactive": entry("demo-3.0", False)}}
+        def runner(args, **kwargs):
+            if "profile" in args:
+                self.assertEqual(args[-2:], ["--profile", str(profile)])
+                self.assertIn("list", args)
+                return json.dumps(data).encode()
+            return self.run_command(args, **kwargs)
+        self.service.runner = runner
+        with patch.object(self.service, "nix_versions", return_value=[]):
+            plan = self.service.scan()
+            self.assertEqual(plan["items"], [])
+            self.assertEqual(plan["nixUserPackages"], [
+                {"name": "demo", "installed": "1.0", "expected": "2.0", "status": "different"},
+                {"name": "my-tool", "installed": "9", "expected": None, "status": "unpinned"}])
+            with self.assertRaises(drift.DriftError):
+                self.service.selected({"ids": ["nix-user:demo"], "token": plan["token"]})
+            data["elements"] = [entry("demo-2.0")]
+            data["elements"][0]["storePaths"].append(str(self.store / "hash-demo-2.0-man"))
+            self.assertEqual(self.service.scan()["nixUserPackages"][0]["status"], "matching")
+            data["elements"][0]["storePaths"].append(str(self.store / "hash-unrelated-1.0"))
+            self.assertEqual(self.service.scan()["nixUserPackages"][0]["status"], "unknown")
+        self.assertFalse(self.service.destination.exists())
+
+    def test_user_profile_requires_an_unambiguous_version(self):
+        software = {"nixPackageDetails": [
+            {"name": "demo", "fullName": "demo-2", "version": "2"},
+            {"name": "demo", "fullName": "demo-3", "version": "3"},
+            {"name": "tool", "fullName": "tool", "version": None},
+            {"name": "other", "fullName": "other-1", "version": "1"}]}
+        rows = drift.user_profile_rows(software, [("demo", "1"), ("tool", "2"), ("other", "")])
+        self.assertEqual([row["status"] for row in rows], ["unknown"] * 3)
+
+    def test_legacy_user_profile_and_unavailable_profile(self):
+        profile = self.store / "profile"
+        profile.mkdir()
+        (self.home / ".nix-profile").symlink_to(profile)
+        (profile / "manifest.nix").write_text("")
+        self.service.runner = lambda args, **kwargs: b'{"0":{"pname":"tool","version":"1.0"}}'
+        self.assertEqual(self.service.user_profile({})[0]["status"], "unpinned")
+        (self.home / ".nix-profile").unlink()
+        (self.home / ".nix-profile").symlink_to(self.checkout)
+        self.service.runner = self.run_command
+        plan = self.service.scan()
+        self.assertEqual(plan["nixUserPackages"], [])
+        self.assertTrue(any("user profile" in warning for warning in plan["warnings"]))
+
     def test_nix_versions_use_active_outputs_not_repository_metadata_alone(self):
         def package(name, version, *paths):
             return {"name": name, "version": version, "fullName": name + "-" + version, "storeOutputs": paths}

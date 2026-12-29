@@ -72,6 +72,9 @@ struct MachineDriftView: View {
                         if let versions = plan.nixVersions, !versions.isEmpty {
                             NixVersionPanel(versions: versions)
                         }
+                        if let packages = plan.nixUserPackages, !packages.isEmpty {
+                            NixUserProfilePanel(packages: packages)
+                        }
                         if plan.needsSavingSupport == true {
                             Label("This checkout needs saving support. The review includes those setup files; nothing is changed yet.", systemImage: "info.circle")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -367,6 +370,50 @@ private struct DirectoryFileReview<Content: View>: View {
     }
 }
 
+private struct NixUserProfilePanel: View {
+    let packages: [NixUserPackage]
+    @State private var showOther = false
+
+    var body: some View {
+        let differences = packages.filter { $0.status == .different }
+        let other = packages.filter { $0.status != .different }
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("NIX USER PROFILE · READ ONLY", systemImage: "person.crop.circle")
+                .oxideLabel(color: OxidePalette.green)
+            Text("Installed for your account, separate from system packages. Only versions that differ from a system pin count as drift.")
+                .font(.callout).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+                GridRow {
+                    Text("Package")
+                    Text("User version")
+                    Text("System pin")
+                    Text("Status")
+                }.font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(differences) { row($0) }
+                if showOther {
+                    ForEach(other) { row($0) }
+                }
+            }
+            if !other.isEmpty {
+                Button("\(showOther ? "Hide" : "Show") \(other.count) \(differences.isEmpty ? "user" : "other") \(other.count == 1 ? "package" : "packages")",
+                       systemImage: showOther ? "chevron.down" : "chevron.right") {
+                    showOther.toggle()
+                }.buttonStyle(.borderless)
+            }
+        }.oxidePanel()
+    }
+
+    private func row(_ package: NixUserPackage) -> some View {
+        GridRow {
+            Text(package.name)
+            Text(package.installed.isEmpty ? "Unknown" : package.installed)
+            Text(package.expected ?? "None")
+            Text(package.status.label)
+                .foregroundStyle(package.status == .different ? OxidePalette.amber : OxidePalette.secondary)
+        }.font(.callout.monospaced()).textSelection(.enabled)
+    }
+}
+
 private struct NixVersionPanel: View {
     let versions: [NixVersionComparison]
     @State private var showMatching = false
@@ -375,7 +422,7 @@ private struct NixVersionPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("PINNED NIX PACKAGES · READ ONLY", systemImage: "shippingbox")
+            Label("NIX SYSTEM PACKAGES · READ ONLY", systemImage: "shippingbox")
                 .oxideLabel(color: OxidePalette.green)
             Text("Compared with the active system profile. Different builds can share a version. Homebrew upgrades are under Updates.")
                 .font(.callout).foregroundStyle(.secondary)

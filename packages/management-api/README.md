@@ -162,6 +162,15 @@ uninstallation. Older manifests may lack output metadata. These rows never
 enter the selectable `items` list. Homebrew drift checks presence only;
 available upgrades belong to the snapshot's `updates.homebrew`.
 
+The separate read-only `nixUserPackages` array lists direct active entries
+in the default user profile, not dependencies or Home Manager generations.
+Modern profiles use `nix profile list --json`; legacy profiles use
+`nix-env --query --installed --json`. Each row gives a package name,
+installed version (empty if unknown), expected system version (null if
+unavailable), and status. Only `different` counts as drift: a known user
+version differs from a single system pin. `matching`, `unpinned` and
+`unknown` are informational. No user package appears in `items`.
+
 Other commands accept JSON on stdin: `{ "token": "...", "ids": ["..."] }`.
 Select 1-100 IDs from the latest scan. The backend regenerates all paths and
 commands from that scan; callers cannot supply mutation paths or shell code.
