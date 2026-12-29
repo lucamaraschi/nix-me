@@ -85,10 +85,15 @@ jobs:
           test "$(nix eval --json .#darwinConfigurations.bellerofonte.config.homebrew.masApps)" = '{}'
           manifest_mas="$(nix eval --json .#darwinConfigurations.bellerofonte.config.nixMe.manifest.software.homebrew.masApps)"
           test "$manifest_mas" = "$managed_mas"
-          nix eval --raw .#darwinConfigurations.nabucodonosor.config.system.activationScripts.postActivation.text \
-            | grep -Fq '/Applications/Nix Me.app'
-          nix eval --raw .#darwinConfigurations.nabucodonosor.config.system.activationScripts.postActivation.text \
-            | grep -Fq '/usr/bin/ditto'
+          post="$(nix eval --raw .#darwinConfigurations.nabucodonosor.config.system.activationScripts.postActivation.text)"
+          grep -Fq '/Applications/Nix Me.app' <<<"$post"
+          grep -Fq '/usr/bin/ditto' <<<"$post"
+          grep -Fq 'manager_uid=$(/usr/bin/id -u "$manager_user")' <<<"$post"
+          grep -Fq '/usr/bin/stat -f %u /dev/console' <<<"$post"
+          signing="$(sed -n '/launchctl asuser "\$manager_uid"/,/sign-macos-app.sh/p' <<<"$post")"
+          grep -Fq '/usr/bin/sudo -H -u "$manager_user"' <<<"$signing"
+          grep -Fq 'HOME=/Users/batman' <<<"$signing"
+          grep -Fq 'sign-macos-app.sh' <<<"$signing"
           activation="$(nix eval --raw .#darwinConfigurations.nabucodonosor.config.system.activationScripts.extraActivation.text)"
           grep -Fq '/bin/launchctl asuser "$user_uid"' <<<"$activation"
           grep -Fq 'HOME=/Users/batman' <<<"$activation"
