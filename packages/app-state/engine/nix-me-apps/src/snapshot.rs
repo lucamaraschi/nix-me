@@ -118,7 +118,7 @@ pub fn current_values_with_options<P: PrefStore, R: CommandRunner>(
                 {
                     let bind = file.binds.as_deref().unwrap_or("file");
                     match resolve_file_path(recipe, &file.path) {
-                        Ok(path) if path.exists() => match read_file_owned(&path, file) {
+                        Ok(path) if path.exists() => match read_file_owned(recipe, &path, file) {
                             Ok(value) => {
                                 app_values.insert(bind.into(), value);
                                 captured.push(serde_json::json!({

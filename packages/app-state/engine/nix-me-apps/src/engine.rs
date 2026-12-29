@@ -473,7 +473,7 @@ impl<'a, P: PrefStore, R: CommandRunner, C: Clock> Engine<'a, P, R, C> {
         validate_file_model(recipe, e, model, &plan.bind)?;
         let path = resolve_file_path(recipe, &e.path)?;
         let current_full = if path.exists() {
-            Some(read_structured(&path, e.format)?)
+            Some(read_configured_file(recipe, &path, e)?)
         } else {
             None
         };
@@ -1977,8 +1977,42 @@ fn project_file_model(value: &Value, entry: &FileEntry) -> Result<Value> {
     Ok(projected)
 }
 
-pub(crate) fn read_file_owned(path: &Path, entry: &FileEntry) -> Result<Value> {
-    project_file_model(&read_structured(path, entry.format)?, entry)
+// Home Manager appends its own shell to the portable Ghostty settings. Only
+// project it out for the exact managed link, never for a user-owned file.
+fn ghostty_settings<'a>(link: &Path, text: &'a str) -> &'a str {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^/nix/store/[0-9a-z]{32}-home-manager-files/\.config/ghostty/config$")
+            .unwrap()
+    });
+    static SHELL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\n# Shell\ncommand = /nix/store/[0-9a-z]{32}-fish-[0-9][0-9a-zA-Z.+_-]*/bin/fish\n\z",
+        )
+        .unwrap()
+    });
+    if link.to_str().is_some_and(|path| LINK.is_match(path)) {
+        if let Some(block) = SHELL.find(text) {
+            return &text[..block.start()];
+        }
+    }
+    text
+}
+
+fn read_configured_file(recipe: &Recipe, path: &Path, entry: &FileEntry) -> Result<Value> {
+    let mut value = read_structured(path, entry.format)?;
+    if recipe.id == "ghostty" && entry.path == "~/.config/ghostty/config" {
+        if let (Some(text), Ok(link)) = (value.as_str(), fs::read_link(path)) {
+            let settings = ghostty_settings(&link, text);
+            if settings.len() != text.len() {
+                value = Value::String(settings.to_owned());
+            }
+        }
+    }
+    Ok(value)
+}
+
+pub(crate) fn read_file_owned(recipe: &Recipe, path: &Path, entry: &FileEntry) -> Result<Value> {
+    project_file_model(&read_configured_file(recipe, path, entry)?, entry)
 }
 
 fn materialize_file_bytes(path: &Path, entry: &FileEntry, desired: &Value) -> Result<Vec<u8>> {
@@ -2222,6 +2256,34 @@ mod security_tests {
     };
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn ghostty_only_ignores_the_generated_shell_on_home_manager_links() {
+        let link = std::path::Path::new(
+            "/nix/store/00000000000000000000000000000000-home-manager-files/.config/ghostty/config",
+        );
+        let shell = "\n# Shell\ncommand = /nix/store/11111111111111111111111111111111-fish-4.0.2/bin/fish\n";
+        for settings in [
+            "font-size = 13\n",
+            "font-size = 16\n",
+            "command = /bin/zsh\n",
+        ] {
+            let text = format!("{settings}{shell}");
+            assert_eq!(super::ghostty_settings(link, &text), settings);
+            assert_eq!(
+                super::ghostty_settings(std::path::Path::new("/tmp/config"), &text),
+                text
+            );
+        }
+        for text in [
+            shell.replace("fish-4.0.2", "bash-5.2"),
+            shell.replace("/bin/fish", "/bin/fish -l"),
+            shell.replace("# Shell", "# Custom shell"),
+            format!("{shell}font-size = 16\n"),
+        ] {
+            assert_eq!(super::ghostty_settings(link, &text), text);
+        }
+    }
 
     #[test]
     fn bundle_metadata_rejects_symlinks_writable_files_and_hard_links() {
