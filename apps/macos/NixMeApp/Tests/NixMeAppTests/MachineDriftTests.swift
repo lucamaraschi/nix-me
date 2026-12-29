@@ -16,6 +16,24 @@ final class MachineDriftTests: XCTestCase {
         XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).needsAttention)
     }
 
+    func testAppStoreCountsOnlyPresenceDriftAndIsReadOnly() throws {
+        let json = #"""
+        {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",
+         "items":[],"warnings":[],"macAppStore":[
+           {"storeId":1,"configuredName":"PDF-Expert","installedName":"PDF Expert","installedVersion":"2.1","status":"installed"},
+           {"storeId":2,"configuredName":"Missing","status":"missing"},
+           {"storeId":3,"configuredName":"New","status":"pendingAdd"},
+           {"storeId":4,"installedName":"Old","status":"pendingRemove"},
+           {"storeId":5,"installedName":"Local","status":"extra"},
+           {"storeId":6,"installedName":"Unknown","status":"unknown"}]}
+        """#
+        let plan = try JSONDecoder().decode(MachineDriftPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.differenceCount, 2)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertEqual(plan.macAppStore?.first?.installedVersion, "2.1")
+        XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).detail.contains("Mac App Store"))
+    }
+
     func testUserProfileCountsOnlyPinnedVersionDifferences() throws {
         let json = #"""
         {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",

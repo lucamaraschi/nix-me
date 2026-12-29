@@ -50,11 +50,11 @@ def text_diff(before, after, path):
         fromfile="a/" + path if before is not None else "/dev/null", tofile="b/" + path, lineterm=""))
 
 
-def run(args, cwd=None, timeout=120):
+def run(args, cwd=None, timeout=120, require_clean_stderr=False):
     result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1"), timeout=timeout)
-    if result.returncode:
+    if result.returncode or (require_clean_stderr and result.stderr.strip()):
         message = (result.stderr or result.stdout).decode(errors="replace")[-8000:]
         raise DriftError(message.strip() or "Command failed: " + args[0])
     return result.stdout
@@ -99,6 +99,46 @@ def file_target(home, relative):
     if target.parent.resolve() != target.parent:
         raise DriftError("A parent directory is a symbolic link: " + relative)
     return target
+
+
+def mac_app_store_rows(desired, applied, output):
+    """Compare presence by Store ID, not by display name or available updates."""
+    def by_id(apps):
+        result = {}
+        for name, store_id in sorted(apps.items()):
+            if type(store_id) is not int or not 0 < store_id < 2**63:
+                raise DriftError("Invalid Mac App Store ID.")
+            result.setdefault(store_id, name)
+        return result
+
+    configured = by_id(desired)
+    baseline = by_id(applied) if applied is not None else None
+    installed = {}
+    for line in output.decode().splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"\s*([0-9]+)\s+(.+?)\s+\(([^()]+)\)\s*", line)
+        if not match or not line.strip().isprintable() or "->" in match[3]:
+            raise DriftError("Unrecognized Mac App Store inventory.")
+        store_id = int(match[1])
+        if not 0 < store_id < 2**63 or store_id in installed:
+            raise DriftError("Invalid or duplicate Mac App Store ID.")
+        installed[store_id] = (match[2], match[3])
+
+    rows = []
+    for store_id in sorted(configured.keys() | installed.keys()):
+        name, version = installed.get(store_id, (None, None))
+        if store_id in configured and store_id in installed:
+            status = "installed"
+        elif baseline is None:
+            status = "unknown"
+        elif store_id in configured:
+            status = "missing" if store_id in baseline else "pendingAdd"
+        else:
+            status = "pendingRemove" if store_id in baseline else "extra"
+        rows.append({"storeId": store_id, "configuredName": configured.get(store_id),
+                     "installedName": name, "installedVersion": version, "status": status})
+    return sorted(rows, key=lambda row: (row["configuredName"] or row["installedName"]).casefold())
 
 
 def brew_inventory(data):
@@ -534,9 +574,22 @@ class DriftService:
         warnings, rows, evidence = [], [], {}
         directories = []
         comparison = DirectoryComparison(self.store_root, directory_review.get("id") if directory_review else None)
-        coverage = {"homebrew": False, "files": []}
+        coverage = {"homebrew": False, "macAppStore": False, "files": []}
         versions = []
         software = desired["software"]
+        store_apps = []
+        mas = shutil.which("mas")
+        if mas:
+            try:
+                store_apps = mac_app_store_rows(
+                    software["homebrew"].get("masApps", {}),
+                    applied["software"]["homebrew"].get("masApps") if applied else None,
+                    self.runner([mas, "list"], timeout=15, require_clean_stderr=True))
+                coverage["macAppStore"] = True
+            except (DriftError, OSError, ValueError, subprocess.TimeoutExpired):
+                warnings.append("Mac App Store inventory could not be verified. Check mas list and Spotlight indexing, then scan again.")
+        elif software["homebrew"].get("masApps"):
+            warnings.append("Mac App Store inventory was not checked because mas is unavailable.")
         user_packages = []
         try:
             user_packages = self.user_profile(software)
@@ -666,6 +719,7 @@ class DriftService:
                 "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "destination": str(self.destination.relative_to(self.checkout)), "destinations": destinations,
                 "items": rows, "nixVersions": versions, "nixUserPackages": user_packages,
+                "macAppStore": store_apps,
                 "directories": directories, "warnings": warnings}
 
     def selected(self, request):

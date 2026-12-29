@@ -14,6 +14,7 @@ struct MachineDriftPlan: Decodable {
     var destinations: [MachineDriftDestination]? = nil
     var nixVersions: [NixVersionComparison]? = nil
     var nixUserPackages: [NixUserPackage]? = nil
+    var macAppStore: [MacAppStoreInventoryEntry]? = nil
     var directories: [ManagedDirectory]? = nil
 
     var directoryDifferenceCount: Int {
@@ -24,8 +25,12 @@ struct MachineDriftPlan: Decodable {
         (nixUserPackages ?? []).filter { $0.status == .different }.count
     }
 
+    var storeDifferenceCount: Int {
+        (macAppStore ?? []).filter { $0.status.isDifference }.count
+    }
+
     var differenceCount: Int {
-        items.count + directoryDifferenceCount + userVersionDifferenceCount
+        items.count + directoryDifferenceCount + userVersionDifferenceCount + storeDifferenceCount
             + (nixVersions ?? []).filter { $0.status == .different }.count
     }
 
@@ -33,6 +38,29 @@ struct MachineDriftPlan: Decodable {
         if differenceCount == 0 { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
         return "\(differenceCount) local difference\(differenceCount == 1 ? "" : "s") to review"
     }
+}
+
+struct MacAppStoreInventoryEntry: Decodable, Identifiable {
+    enum Status: String, Decodable {
+        case installed, missing, extra, pendingAdd, pendingRemove, unknown
+        var isDifference: Bool { self == .missing || self == .extra }
+        var label: String {
+            switch self {
+            case .installed: "Installed"
+            case .missing: "Missing"
+            case .extra: "Installed only"
+            case .pendingAdd: "Pending addition"
+            case .pendingRemove: "Pending removal"
+            case .unknown: "No baseline"
+            }
+        }
+    }
+    let storeId: Int
+    let configuredName: String?
+    let installedName: String?
+    let installedVersion: String?
+    let status: Status
+    var id: Int { storeId }
 }
 
 struct NixUserPackage: Decodable, Identifiable {

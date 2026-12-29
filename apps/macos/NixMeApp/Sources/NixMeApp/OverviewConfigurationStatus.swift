@@ -23,6 +23,8 @@ struct OverviewConfigurationStatus {
                 ? "Managed directory files differ. Open Changes to see read-only diffs."
                 : plan.userVersionDifferenceCount > 0
                 ? "User profile versions differ from system pins. Review them in Changes."
+                : plan.storeDifferenceCount > 0
+                ? "Mac App Store inventory differs from the configuration. Review it in Changes."
                 : plan.differenceCount > plan.items.count
                 ? "Pinned Nix outputs differ. Review expected and installed versions in Changes."
                 : plan.warnings.isEmpty

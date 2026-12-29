@@ -75,6 +75,9 @@ struct MachineDriftView: View {
                         if let packages = plan.nixUserPackages, !packages.isEmpty {
                             NixUserProfilePanel(packages: packages)
                         }
+                        if let apps = plan.macAppStore, !apps.isEmpty {
+                            MacAppStoreInventoryPanel(apps: apps)
+                        }
                         if plan.needsSavingSupport == true {
                             Label("This checkout needs saving support. The review includes those setup files; nothing is changed yet.", systemImage: "info.circle")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -164,7 +167,7 @@ struct MachineDriftView: View {
                     }.id("configuration-review")
                     DisclosureGroup("What is checked?") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Nix versions are read from the active system profile. Homebrew drift checks only package presence. Available upgrades are listed under Updates. User profiles, App Store apps and unmanaged files are not checked here.")
+                            Text("Nix compares the active system and default user profiles with configured packages. Homebrew and the Mac App Store check presence only. Available upgrades are listed under Updates. Unmanaged files are not checked.")
                                 .font(.callout).foregroundStyle(.secondary)
                             Button("Review App Preferences") { store.selectedSection = .harness }
                         }.padding(.top, 8)
@@ -367,6 +370,50 @@ private struct DirectoryFileReview<Content: View>: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
+    }
+}
+
+private struct MacAppStoreInventoryPanel: View {
+    let apps: [MacAppStoreInventoryEntry]
+    @State private var showInstalled = false
+
+    var body: some View {
+        let installed = apps.filter { $0.status == .installed }
+        let other = apps.filter { $0.status != .installed }
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("MAC APP STORE · READ ONLY", systemImage: "apple.logo")
+                .oxideLabel(color: OxidePalette.green)
+            Text("Matched by App Store ID. Only missing and installed-only apps count as drift. New versions appear under Updates.")
+                .font(.callout).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+                GridRow {
+                    Text("Configuration")
+                    Text("This Mac")
+                    Text("Version")
+                    Text("Status")
+                }.font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(other) { row($0) }
+                if showInstalled {
+                    ForEach(installed) { row($0) }
+                }
+            }
+            if !installed.isEmpty {
+                Button("\(showInstalled ? "Hide" : "Show") \(installed.count) matching \(installed.count == 1 ? "app" : "apps")",
+                       systemImage: showInstalled ? "chevron.down" : "chevron.right") {
+                    showInstalled.toggle()
+                }.buttonStyle(.borderless)
+            }
+        }.oxidePanel()
+    }
+
+    private func row(_ app: MacAppStoreInventoryEntry) -> some View {
+        GridRow {
+            Text(app.configuredName ?? "Not configured")
+            Text(app.installedName ?? "Not installed")
+            Text(app.installedVersion ?? "—").monospacedDigit()
+            Text(app.status.label)
+                .foregroundStyle(app.status.isDifference ? OxidePalette.amber : OxidePalette.secondary)
+        }.font(.callout).textSelection(.enabled).help("App Store ID: \(app.storeId)")
     }
 }
 

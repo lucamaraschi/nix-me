@@ -171,6 +171,15 @@ unavailable), and status. Only `different` counts as drift: a known user
 version differs from a single system pin. `matching`, `unpinned` and
 `unknown` are informational. No user package appears in `items`.
 
+The read-only `macAppStore` array compares `mas list` with the desired and
+applied `software.homebrew.masApps` maps by numeric Store ID. Each row has
+`storeId`, nullable `configuredName`, `installedName`, `installedVersion`
+and a presence status. Only `missing` and `extra` count as local differences.
+`installed`, `pendingAdd`, `pendingRemove` and `unknown` do not. A missing
+baseline leaves unmatched apps unclassified. Failed or malformed inventory
+sets `coverage.macAppStore` to false, never a list of missing apps. No rows
+are selectable. The separate Updates endpoint alone uses `mas outdated`.
+
 Other commands accept JSON on stdin: `{ "token": "...", "ids": ["..."] }`.
 Select 1-100 IDs from the latest scan. The backend regenerates all paths and
 commands from that scan; callers cannot supply mutation paths or shell code.
