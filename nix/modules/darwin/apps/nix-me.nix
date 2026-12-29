@@ -134,21 +134,30 @@ in
         manager_receipt="$manager_state_dir/manager-app"
         legacy_target=${lib.escapeShellArg "${config.users.users.${username}.home}/Applications/Nix Me.app"}
 
+        # sudo changes the Unix identity, not the login session that owns the Keychain.
+        manager_user=${lib.escapeShellArg username}
+        manager_uid=$(/usr/bin/id -u "$manager_user")
+        if [ "$manager_uid" = 0 ] || [ "$(/usr/bin/stat -f %u /dev/console)" != "$manager_uid" ]; then
+          echo "Nix Me signing requires $manager_user to be logged in at the Mac. Sign in and retry." >&2
+          exit 1
+        fi
+
         mkdir -p "$manager_dir" "$manager_state_dir"
         rm -rf "$manager_stage"
         echo "Installing Nix Me in $manager_target..." >&2
         /usr/bin/ditto "$manager_source" "$manager_stage"
-        # Sign outside the Nix sandbox using the user's existing Keychain identity.
         # Resolve first so a missing pinned certificate cannot replace the installed app.
-        chown -R ${lib.escapeShellArg username}:staff "$manager_stage"
+        chown -R "$manager_user":staff "$manager_stage"
         chmod -R u+w "$manager_stage"
-        if ! /usr/bin/sudo -H -u ${lib.escapeShellArg username} /usr/bin/env \
-          PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-          HOME=${lib.escapeShellArg config.users.users.${username}.home} \
-          CODE_SIGN_IDENTITY=${lib.escapeShellArg config.apps.manager.signingIdentity} \
-          NIX_ME_REQUIRE_STABLE_SIGNING=${if config.apps.manager.requireStableSigning then "1" else "0"} \
-          NIX_ME_SIGNING_TIMESTAMP=none \
-          /bin/bash ${../../../../tools/release/sign-macos-app.sh} "$manager_stage"; then
+        if ! /bin/launchctl asuser "$manager_uid" \
+          /usr/bin/sudo -H -u "$manager_user" /usr/bin/env \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            HOME=${lib.escapeShellArg config.users.users.${username}.home} \
+            USER="$manager_user" LOGNAME="$manager_user" \
+            CODE_SIGN_IDENTITY=${lib.escapeShellArg config.apps.manager.signingIdentity} \
+            NIX_ME_REQUIRE_STABLE_SIGNING=${if config.apps.manager.requireStableSigning then "1" else "0"} \
+            NIX_ME_SIGNING_TIMESTAMP=none \
+            /bin/bash ${../../../../tools/release/sign-macos-app.sh} "$manager_stage"; then
           rm -rf "$manager_stage"
           echo "Nix Me signing failed. The installed app has not been replaced. Unlock the login Keychain and retry." >&2
           exit 1

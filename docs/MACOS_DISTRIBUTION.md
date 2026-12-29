@@ -160,8 +160,9 @@ location for isolated builds/tests. Neither certificates nor private keys should
 be stored in Git or the Nix store.
 
 Nix builds remain reproducible and ad-hoc signed inside the build sandbox.
-Activation signs the staged application as the target user, outside that sandbox,
-using the same pin and the user's Keychain. The login Keychain must be unlocked;
+Activation signs the staged application in the configured user's login session
+using `launchctl asuser` and `sudo -H -u`, even when the installer runs as root.
+The configured user must be logged in at the Mac with the login Keychain unlocked;
 macOS may ask to allow codesign to use the selected private key. Signing failures
 leave the previously installed app untouched. Optional host controls:
 
