@@ -19,7 +19,9 @@ struct OverviewConfigurationStatus {
         }
         return State(
             title: plan.summary,
-            detail: plan.directoryDifferenceCount > 0
+            detail: plan.preferenceDifferenceCount > 0
+                ? "System preferences differ. Compare configured and actual values in Changes."
+                : plan.directoryDifferenceCount > 0
                 ? "Managed directory files differ. Open Changes to see read-only diffs."
                 : plan.userVersionDifferenceCount > 0
                 ? "User profile versions differ from system pins. Review them in Changes."

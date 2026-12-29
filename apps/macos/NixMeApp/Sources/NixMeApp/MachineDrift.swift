@@ -15,6 +15,7 @@ struct MachineDriftPlan: Decodable {
     var nixVersions: [NixVersionComparison]? = nil
     var nixUserPackages: [NixUserPackage]? = nil
     var macAppStore: [MacAppStoreInventoryEntry]? = nil
+    var systemPreferences: [SystemPreferenceComparison]? = nil
     var directories: [ManagedDirectory]? = nil
 
     var directoryDifferenceCount: Int {
@@ -29,14 +30,46 @@ struct MachineDriftPlan: Decodable {
         (macAppStore ?? []).filter { $0.status.isDifference }.count
     }
 
+    var preferenceDifferenceCount: Int {
+        (systemPreferences ?? []).filter { $0.status.isDifference }.count
+    }
+
     var differenceCount: Int {
-        items.count + directoryDifferenceCount + userVersionDifferenceCount + storeDifferenceCount
+        items.count + directoryDifferenceCount + userVersionDifferenceCount + storeDifferenceCount + preferenceDifferenceCount
             + (nixVersions ?? []).filter { $0.status == .different }.count
     }
 
     var summary: String {
         if differenceCount == 0 { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
         return "\(differenceCount) local difference\(differenceCount == 1 ? "" : "s") to review"
+    }
+}
+
+struct SystemPreferenceComparison: Decodable, Identifiable {
+    enum Status: String, Decodable {
+        case matching, different, missing, pending, unknown, unavailable
+        var isDifference: Bool { self == .different || self == .missing }
+        var label: String {
+            switch self {
+            case .matching: "Matches"
+            case .different: "Different"
+            case .missing: "Not set"
+            case .pending: "Pending apply"
+            case .unknown: "No baseline"
+            case .unavailable: "Unreadable"
+            }
+        }
+    }
+    let scope: String
+    let domain: String
+    let key: String
+    let configured: String
+    let actual: String?
+    let status: Status
+    var id: String { "\(scope):\(domain):\(key)" }
+    var domainLabel: String {
+        if domain == "-g" { return "Global preferences" }
+        return domain.components(separatedBy: "/").last ?? domain
     }
 }
 

@@ -101,6 +101,80 @@ def file_target(home, relative):
     return target
 
 
+def preference_value(runner, domain, key):
+    """Read a single key, preserving the plist type (a boolean is not an integer)."""
+    command = ["/usr/bin/defaults", "read-type", domain, key]
+    try:
+        kind = runner(command, timeout=3).decode().strip()
+    except DriftError as error:
+        legacy_domain = "kCFPreferencesAnyApplication" if domain == "-g" else domain
+        if str(error) in (f"Error: Could not find key '{key}' in domain '{domain}'.",
+                          f"Error: Domain '{domain}' not found.") or str(error).splitlines()[-1:] == [
+                              f"The domain/default pair of ({legacy_domain}, {key}) does not exist"]:
+            return None
+        raise
+    if kind not in ("Type is boolean", "Type is integer", "Type is float", "Type is string"):
+        raise ValueError("Unsupported preference type")
+    raw = runner([command[0], "read", domain, key], timeout=3).decode().removesuffix("\n")
+    if kind == "Type is boolean" and raw in ("0", "1"):
+        return raw == "1"
+    if kind == "Type is integer" and re.fullmatch(r"-?[0-9]+", raw):
+        return int(raw)
+    if kind == "Type is float" and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", raw):
+        return float(raw)
+    if kind == "Type is string" and len(raw) <= 1024 and (not raw or raw.isprintable()) and not SECRET.search(raw):
+        return raw
+    raise ValueError("Unsupported preference value")
+
+
+def preference_rows(desired, applied, runner):
+    def index(entries):
+        result = {}
+        for entry in entries:
+            scope, domain, key = entry["scope"], entry["domain"], entry["key"]
+            if scope == "system":
+                valid = domain in {"/Library/Preferences/com.apple." + name
+                                   for name in ("alf", "loginwindow", "SoftwareUpdate")}
+            else:
+                valid = scope == "user" and (domain in ("-g", ".GlobalPreferences") or
+                    re.fullmatch(r"com\.apple\.[A-Za-z0-9._-]+", domain))
+            if not valid or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", key):
+                raise DriftError("Unsupported preference target")
+            identity = (scope, domain, key)
+            if identity in result or type(entry["value"]) not in (bool, int, float, str):
+                raise DriftError("Ambiguous or unsupported preference")
+            result[identity] = entry["value"]
+        return result
+
+    def equal(a, b):
+        return type(a) is type(b) and a == b
+
+    def display(value):
+        return value if isinstance(value, str) else json.dumps(value)
+
+    expected = index(desired)
+    previous = index(applied or [])
+    rows = []
+    for identity, wanted in sorted(expected.items()):
+        scope, domain, key = identity
+        actual = None
+        try:
+            actual = preference_value(runner, domain, key)
+            if equal(actual, wanted):
+                status = "matching"
+            elif applied is None:
+                status = "unknown"
+            elif identity not in previous or not equal(previous[identity], wanted):
+                status = "pending" if identity not in previous or equal(actual, previous[identity]) else "different"
+            else:
+                status = "missing" if actual is None else "different"
+        except (DriftError, ValueError, OSError, subprocess.TimeoutExpired):
+            status = "unavailable"
+        rows.append({"scope": scope, "domain": domain, "key": key, "configured": display(wanted),
+                     "actual": display(actual) if actual is not None else None, "status": status})
+    return rows
+
+
 def mac_app_store_rows(desired, applied, output):
     """Compare presence by Store ID, not by display name or available updates."""
     def by_id(apps):
@@ -577,6 +651,17 @@ class DriftService:
         coverage = {"homebrew": False, "macAppStore": False, "files": []}
         versions = []
         software = desired["software"]
+        preferences = []
+        if "systemPreferences" in desired:
+            try:
+                preferences = preference_rows(desired["systemPreferences"],
+                    applied.get("systemPreferences") if applied else None, self.runner)
+                if any(row["status"] == "unknown" for row in preferences):
+                    warnings.append("No applied system preference baseline. Apply the configuration to verify local changes.")
+                if any(row["status"] == "unavailable" for row in preferences):
+                    warnings.append("Some declared system preferences could not be read.")
+            except (DriftError, ValueError, KeyError, TypeError):
+                warnings.append("Could not verify the system preference declarations.")
         store_apps = []
         mas = shutil.which("mas")
         if mas:
@@ -720,6 +805,7 @@ class DriftService:
                 "destination": str(self.destination.relative_to(self.checkout)), "destinations": destinations,
                 "items": rows, "nixVersions": versions, "nixUserPackages": user_packages,
                 "macAppStore": store_apps,
+                "systemPreferences": preferences,
                 "directories": directories, "warnings": warnings}
 
     def selected(self, request):
