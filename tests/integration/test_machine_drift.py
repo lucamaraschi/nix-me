@@ -59,6 +59,8 @@ class MachineDriftTests(unittest.TestCase):
 
     def run_command(self, args, **kwargs):
         self.commands.append(args)
+        if args == ["/fake/mas", "list"]:
+            return b""
         if self.fail_brew:
             raise drift.DriftError("Homebrew failed")
         if "info" in args:
@@ -438,6 +440,53 @@ class MachineDriftTests(unittest.TestCase):
         self.manifest["software"]["homebrew"]["formulae"] = []
         self.assertEqual([r["id"] for r in self.service.scan()["items"]], ["formula:extra"])
 
+    def test_mac_app_store_presence_uses_ids_and_excludes_pending_changes(self):
+        self.manifest["software"]["homebrew"]["masApps"] = {"PDF-Expert": 1, "Missing": 2, "New": 3}
+        applied = copy.deepcopy(self.manifest)
+        applied["software"]["homebrew"]["masApps"] = {"Old Name": 1, "Missing": 2, "Removed": 4}
+        self.applied.write_text(json.dumps(applied))
+        output = b"  1  PDF Expert (Mac)  (2.1)\n4  Removed (1.0)\n5  Local App (4.0)\n"
+        self.service.runner = lambda args, **kw: output if args == ["/fake/mas", "list"] else self.run_command(args, **kw)
+        plan = self.service.scan()
+        self.assertTrue(plan["coverage"]["macAppStore"])
+        rows = {row["storeId"]: row for row in plan["macAppStore"]}
+        self.assertEqual([rows[i]["status"] for i in range(1, 6)],
+                         ["installed", "missing", "pendingAdd", "pendingRemove", "extra"])
+        self.assertEqual(rows[1]["installedName"], "PDF Expert (Mac)")
+        self.assertEqual(rows[1]["installedVersion"], "2.1")
+        self.assertEqual(rows[1]["configuredName"], "PDF-Expert")
+        self.assertFalse(any(row["kind"] == "mas" for row in plan["items"]))
+        with self.assertRaises(drift.DriftError):
+            self.service.selected({"token": plan["token"], "ids": ["mas:2"]})
+        self.assertFalse(self.service.destination.exists())
+        self.applied.unlink()
+        self.assertEqual({row["status"] for row in self.service.scan()["macAppStore"]}, {"installed", "unknown"})
+
+    def test_mac_app_store_partial_or_failed_inventory_is_not_missing(self):
+        self.manifest["software"]["homebrew"]["masApps"] = {"Demo": 1}
+        self.applied.write_text(json.dumps(self.manifest))
+        for output in (b"1 Demo (1.0)\nwarning", b"1 Demo (1.0)\n1 Demo (1.0)", b"1 Demo (1.0 -> 2.0)"):
+            self.service.runner = lambda args, **kw: output if args == ["/fake/mas", "list"] else self.run_command(args, **kw)
+            plan = self.service.scan()
+            self.assertFalse(plan["coverage"]["macAppStore"])
+            self.assertEqual(plan["macAppStore"], [])
+            self.assertTrue(any("Mac App Store" in warning for warning in plan["warnings"]))
+        with patch.object(drift.shutil, "which", return_value=None):
+            plan = self.service.scan()
+            self.assertFalse(plan["coverage"]["macAppStore"])
+            self.assertTrue(any("mas is unavailable" in warning for warning in plan["warnings"]))
+
+    def test_mac_app_store_spotlight_warning_is_not_an_empty_inventory(self):
+        self.manifest["software"]["homebrew"]["masApps"] = {"Demo": 1}
+        self.applied.write_text(json.dumps(self.manifest))
+        result = drift.subprocess.CompletedProcess([], 0, b"", b"Warning: No installed apps found")
+        with patch.object(drift.subprocess, "run", return_value=result):
+            self.service.runner = lambda args, **kw: drift.run(args, **kw) if args[0] == "/fake/mas" else self.run_command(args, **kw)
+            plan = self.service.scan()
+        self.assertFalse(plan["coverage"]["macAppStore"])
+        self.assertEqual(plan["macAppStore"], [])
+        self.assertTrue(any("Spotlight" in warning for warning in plan["warnings"]))
+
     def test_user_profile_inventory_is_separate_and_read_only(self):
         profile = self.store / "profile"
         profile.mkdir()
@@ -531,7 +580,7 @@ class MachineDriftTests(unittest.TestCase):
             with self.assertRaises(drift.DriftError):
                 self.service.selected({"ids": ["nix:git"], "token": plan["token"]})
         self.assertFalse(self.service.destination.exists())
-        self.assertTrue(all("info" in command for command in self.commands))
+        self.assertTrue(all("info" in command or command == ["/fake/mas", "list"] for command in self.commands))
         with patch.object(self.service, "nix_versions", side_effect=OSError("No profile")):
             plan = self.service.scan()
             self.assertEqual(plan["nixVersions"], [])
