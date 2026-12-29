@@ -53,6 +53,10 @@ assert files.".config/ghostty/config".text == null;
 assert files.".config/ghostty/config".executable == false;
 assert !(files ? ".claude/CLAUDE.md") || !files.".claude/CLAUDE.md".enable;
 assert manifest.reconciliationVersion == 1;
+assert builtins.elem { scope = "user"; domain = "com.apple.dock"; key = "tilesize"; value = 32; } manifest.systemPreferences;
+assert builtins.elem { scope = "system"; domain = "/Library/Preferences/com.apple.alf"; key = "globalstate"; value = 1; } manifest.systemPreferences;
+assert builtins.elem { scope = "user"; domain = "com.apple.controlcenter"; key = "BatteryShowPercentage"; value = true; } manifest.systemPreferences;
+assert builtins.length (builtins.filter (p: p.key == "Clicking") manifest.systemPreferences) == 2;
 assert builtins.all (p: p.storeOutputs != [ ] && builtins.all
   (path: !builtins.hasContext path && builtins.match "/nix/store/.*" path != null)
   p.storeOutputs) manifest.software.nixPackageDetails;

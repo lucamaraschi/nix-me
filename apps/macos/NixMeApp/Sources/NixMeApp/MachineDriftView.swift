@@ -66,6 +66,9 @@ struct MachineDriftView: View {
                         }.padding(16).background(OxidePalette.panel)
                     }
                     if let plan = store.machineDrift {
+                        if let preferences = plan.systemPreferences, !preferences.isEmpty {
+                            SystemPreferencePanel(preferences: preferences)
+                        }
                         ForEach(plan.directories ?? []) { directory in
                             directoryPanel(directory, token: plan.token)
                         }
@@ -167,7 +170,7 @@ struct MachineDriftView: View {
                     }.id("configuration-review")
                     DisclosureGroup("What is checked?") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Nix compares the active system and default user profiles with configured packages. Homebrew and the Mac App Store check presence only. Available upgrades are listed under Updates. Unmanaged files are not checked.")
+                            Text("System preferences compare declared values with stored macOS defaults. Nix checks the active system and default user profiles. Homebrew and the Mac App Store check presence only. Available upgrades are listed under Updates. Unmanaged files are not checked.")
                                 .font(.callout).foregroundStyle(.secondary)
                             Button("Review App Preferences") { store.selectedSection = .harness }
                         }.padding(.top, 8)
@@ -370,6 +373,54 @@ private struct DirectoryFileReview<Content: View>: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
+    }
+}
+
+private struct SystemPreferencePanel: View {
+    let preferences: [SystemPreferenceComparison]
+    @State private var showMatching = false
+
+    var body: some View {
+        let matching = preferences.filter { $0.status == .matching }
+        let other = preferences.filter { $0.status != .matching }
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("SYSTEM PREFERENCES · READ ONLY", systemImage: "slider.horizontal.3")
+                .oxideLabel(color: OxidePalette.green)
+            Text("Declared macOS settings compared with stored values. Pending changes and unreadable keys do not count as drift.")
+                .font(.callout).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
+                GridRow {
+                    Text("Preference")
+                    Text("Configured")
+                    Text("This Mac")
+                    Text("Status")
+                }.font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(other) { row($0) }
+                if showMatching {
+                    ForEach(matching) { row($0) }
+                }
+            }
+            if !matching.isEmpty {
+                Button("\(showMatching ? "Hide" : "Show") \(matching.count) matching \(matching.count == 1 ? "preference" : "preferences")",
+                       systemImage: showMatching ? "chevron.down" : "chevron.right") {
+                    showMatching.toggle()
+                }.buttonStyle(.borderless)
+            }
+        }.oxidePanel()
+    }
+
+    private func row(_ preference: SystemPreferenceComparison) -> some View {
+        GridRow {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(preference.key)
+                Text("\(preference.scope.capitalized) · \(preference.domainLabel)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(preference.configured).monospaced()
+            Text(preference.actual ?? (preference.status == .unavailable ? "Unknown" : "Not set")).monospaced()
+            Text(preference.status.label)
+                .foregroundStyle(preference.status.isDifference ? OxidePalette.amber : OxidePalette.secondary)
+        }.font(.callout).textSelection(.enabled)
     }
 }
 

@@ -180,6 +180,13 @@ baseline leaves unmatched apps unclassified. Failed or malformed inventory
 sets `coverage.macAppStore` to false, never a list of missing apps. No rows
 are selectable. The separate Updates endpoint alone uses `mas outdated`.
 
+The optional read-only `systemPreferences` array compares declared scalar
+settings with stored macOS defaults. Each row contains `scope`, `domain`,
+`key`, display strings `configured` and `actual` (null when unavailable or
+unset), and `status`. Only `different` and `missing` count as drift.
+`matching`, `pending`, `unknown` (no baseline), and `unavailable` are
+informational. These rows are not selectable. See the [scope and test notes](../../docs/beta/DRIFT-005-System-Preferences.md).
+
 Other commands accept JSON on stdin: `{ "token": "...", "ids": ["..."] }`.
 Select 1-100 IDs from the latest scan. The backend regenerates all paths and
 commands from that scan; callers cannot supply mutation paths or shell code.

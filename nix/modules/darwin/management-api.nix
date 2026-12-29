@@ -47,6 +47,7 @@ let
   ) config.environment.systemPackages;
 
   manifest = {
+    systemPreferences = import ./system-preferences.nix { inherit lib; defaults = config.system.defaults; };
     schemaVersion = 1;
     host = {
       inherit hostname machineName machineType username;

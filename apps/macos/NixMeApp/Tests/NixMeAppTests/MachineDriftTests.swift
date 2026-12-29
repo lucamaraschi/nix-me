@@ -16,6 +16,25 @@ final class MachineDriftTests: XCTestCase {
         XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).needsAttention)
     }
 
+    func testSystemPreferencesCountOnlyConfirmedDrift() throws {
+        let json = #"""
+        {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",
+         "items":[],"warnings":[],"systemPreferences":[
+           {"scope":"user","domain":"com.apple.dock","key":"tilesize","configured":"32","actual":"24","status":"different"},
+           {"scope":"user","domain":"-g","key":"KeyRepeat","configured":"2","status":"missing"},
+           {"scope":"user","domain":"-g","key":"AppleInterfaceStyle","configured":"Dark","actual":"Light","status":"pending"},
+           {"scope":"system","domain":"/Library/Preferences/com.apple.alf","key":"globalstate","configured":"1","status":"unavailable"},
+           {"scope":"user","domain":"com.apple.finder","key":"ShowPathbar","configured":"true","actual":"true","status":"matching"},
+           {"scope":"user","domain":"com.apple.dock","key":"autohide","configured":"true","status":"unknown"}]}
+        """#
+        let plan = try JSONDecoder().decode(MachineDriftPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.differenceCount, 2)
+        XCTAssertEqual(plan.systemPreferences?.first?.actual, "24")
+        XCTAssertEqual(plan.systemPreferences?[1].domainLabel, "Global preferences")
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).detail.contains("System preferences"))
+    }
+
     func testAppStoreCountsOnlyPresenceDriftAndIsReadOnly() throws {
         let json = #"""
         {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",

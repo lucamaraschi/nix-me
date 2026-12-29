@@ -440,6 +440,57 @@ class MachineDriftTests(unittest.TestCase):
         self.manifest["software"]["homebrew"]["formulae"] = []
         self.assertEqual([r["id"] for r in self.service.scan()["items"]], ["formula:extra"])
 
+    def test_declared_preferences_are_typed_read_only_and_baseline_aware(self):
+        def pref(key, value):
+            return {"scope": "user", "domain": "com.apple.dock", "key": key, "value": value}
+        desired = [pref("autohide", True), pref("tilesize", 32), pref("orientation", "bottom"),
+                   pref("showhidden", False), pref("mineffect", "scale"), pref("show-recents", False)]
+        self.manifest["systemPreferences"] = desired
+        applied = copy.deepcopy(self.manifest)
+        applied["systemPreferences"][1]["value"] = 24
+        applied["systemPreferences"].pop()
+        self.applied.write_text(json.dumps(applied))
+        def runner(args, **kwargs):
+            if args[0] != "/usr/bin/defaults":
+                return self.run_command(args, **kwargs)
+            self.commands.append(args)
+            _, op, domain, key = args
+            self.assertEqual(domain, "com.apple.dock")
+            self.assertIn(op, ("read", "read-type"))
+            if key == "showhidden":
+                raise drift.DriftError("Error: Could not find key 'showhidden' in domain 'com.apple.dock'.")
+            if key == "mineffect":
+                raise drift.DriftError("Access denied")
+            kind, value = {"autohide": ("integer", "1"), "tilesize": ("integer", "24"),
+                           "orientation": ("string", "bottom"), "show-recents": ("boolean", "1")}[key]
+            return (("Type is " + kind if op == "read-type" else value) + "\n").encode()
+        self.service.runner = runner
+        plan = self.service.scan()
+        rows = {row["key"]: row for row in plan["systemPreferences"]}
+        self.assertEqual({key: row["status"] for key, row in rows.items()},
+                         {"autohide": "different", "tilesize": "pending", "orientation": "matching",
+                          "showhidden": "missing", "mineffect": "unavailable", "show-recents": "pending"})
+        self.assertEqual((rows["autohide"]["configured"], rows["autohide"]["actual"]), ("true", "1"))
+        self.assertTrue(any("could not be read" in warning for warning in plan["warnings"]))
+        self.assertFalse(any(row["kind"] == "preference" for row in plan["items"]))
+        with self.assertRaises(drift.DriftError):
+            self.service.selected({"token": plan["token"], "ids": ["preference:autohide"]})
+        self.applied.unlink()
+        self.assertEqual({row["status"] for row in self.service.scan()["systemPreferences"]},
+                         {"matching", "unknown", "unavailable"})
+
+    def test_preference_scan_rejects_arbitrary_targets_and_private_values(self):
+        def missing(*args, **kwargs):
+            raise drift.DriftError("2026-12-29 defaults[1:2]\nThe domain/default pair of (kCFPreferencesAnyApplication, KeyRepeat) does not exist")
+        self.assertIsNone(drift.preference_value(missing, "-g", "KeyRepeat"))
+        for domain, key in (("/tmp/other", "key"), ("com.apple.dock", "-flag"), ("com.example.app", "key")):
+            with self.assertRaises(drift.DriftError):
+                drift.preference_rows([{"scope": "user", "domain": domain, "key": key, "value": 1}], [], self.run_command)
+        self.assertFalse(self.commands)
+        with self.assertRaises(ValueError):
+            drift.preference_value(lambda args, **kw: b"Type is string" if args[1] == "read-type" else b"password=private",
+                                   "com.apple.dock", "orientation")
+
     def test_mac_app_store_presence_uses_ids_and_excludes_pending_changes(self):
         self.manifest["software"]["homebrew"]["masApps"] = {"PDF-Expert": 1, "Missing": 2, "New": 3}
         applied = copy.deepcopy(self.manifest)
