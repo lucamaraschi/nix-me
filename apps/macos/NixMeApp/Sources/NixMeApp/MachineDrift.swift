@@ -13,20 +13,45 @@ struct MachineDriftPlan: Decodable {
     var publication: MachineDriftPublication? = nil
     var destinations: [MachineDriftDestination]? = nil
     var nixVersions: [NixVersionComparison]? = nil
+    var nixUserPackages: [NixUserPackage]? = nil
     var directories: [ManagedDirectory]? = nil
 
     var directoryDifferenceCount: Int {
         (directories ?? []).reduce(0) { $0 + $1.files.count }
     }
 
+    var userVersionDifferenceCount: Int {
+        (nixUserPackages ?? []).filter { $0.status == .different }.count
+    }
+
     var differenceCount: Int {
-        items.count + directoryDifferenceCount + (nixVersions ?? []).filter { $0.status == .different }.count
+        items.count + directoryDifferenceCount + userVersionDifferenceCount
+            + (nixVersions ?? []).filter { $0.status == .different }.count
     }
 
     var summary: String {
         if differenceCount == 0 { return warnings.isEmpty ? "No drift found in checked areas" : "Some areas could not be checked" }
         return "\(differenceCount) local difference\(differenceCount == 1 ? "" : "s") to review"
     }
+}
+
+struct NixUserPackage: Decodable, Identifiable {
+    enum Status: String, Decodable {
+        case matching, different, unpinned, unknown
+        var label: String {
+            switch self {
+            case .matching: "Matches"
+            case .different: "Version differs"
+            case .unpinned: "Not pinned"
+            case .unknown: "Unverified"
+            }
+        }
+    }
+    let name: String
+    let installed: String
+    let expected: String?
+    let status: Status
+    var id: String { name + ":" + installed }
 }
 
 struct ManagedDirectory: Decodable, Identifiable {

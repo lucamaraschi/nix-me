@@ -16,6 +16,22 @@ final class MachineDriftTests: XCTestCase {
         XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).needsAttention)
     }
 
+    func testUserProfileCountsOnlyPinnedVersionDifferences() throws {
+        let json = #"""
+        {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",
+         "items":[],"warnings":[],"nixUserPackages":[
+           {"name":"demo","installed":"1","expected":"2","status":"different"},
+           {"name":"local","installed":"9","expected":null,"status":"unpinned"},
+           {"name":"tool","installed":"2","expected":"2","status":"matching"},
+           {"name":"other","installed":"","expected":"2","status":"unknown"}]}
+        """#
+        let plan = try JSONDecoder().decode(MachineDriftPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.differenceCount, 1)
+        XCTAssertTrue(plan.items.isEmpty)
+        XCTAssertEqual(plan.nixUserPackages?.count, 4)
+        XCTAssertTrue(OverviewConfigurationStatus.local(plan: plan, isScanning: false, error: nil).detail.contains("User profile"))
+    }
+
     func testVersionsCountOnlyLiveDifferencesAndAreNotSelectable() throws {
         let json = #"""
         {"schemaVersion":1,"host":"test","token":"scan","checkedAt":"now","destination":"test.json",

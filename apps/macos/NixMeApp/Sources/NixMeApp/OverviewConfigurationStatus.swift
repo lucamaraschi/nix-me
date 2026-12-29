@@ -21,6 +21,8 @@ struct OverviewConfigurationStatus {
             title: plan.summary,
             detail: plan.directoryDifferenceCount > 0
                 ? "Managed directory files differ. Open Changes to see read-only diffs."
+                : plan.userVersionDifferenceCount > 0
+                ? "User profile versions differ from system pins. Review them in Changes."
                 : plan.differenceCount > plan.items.count
                 ? "Pinned Nix outputs differ. Review expected and installed versions in Changes."
                 : plan.warnings.isEmpty

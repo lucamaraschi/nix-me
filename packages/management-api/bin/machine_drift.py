@@ -150,18 +150,19 @@ def software_rows(desired, applied, installed):
     return rows
 
 
+def nix_pins(software):
+    grouped = defaultdict(dict)
+    for package in software.get("nixPackageDetails") or []:
+        name = package["name"]
+        outputs = tuple(sorted(package.get("storeOutputs") or []))
+        grouped[name][(package["fullName"], package.get("version"), outputs)] = package
+    return grouped
+
+
 def nix_version_rows(desired, applied, references):
     """Only direct system-path references count, not cached builds or user profiles."""
-    def packages(software):
-        grouped = defaultdict(dict)
-        for package in software.get("nixPackageDetails") or []:
-            name = package["name"]
-            outputs = tuple(sorted(package.get("storeOutputs") or []))
-            grouped[name][(package["fullName"], package.get("version"), outputs)] = package
-        return grouped
-
-    expected = packages(desired)
-    active = packages(applied or {})
+    expected = nix_pins(desired)
+    active = nix_pins(applied or {})
     rows = []
     for name, pins in sorted(expected.items()):
         previous = active.get(name, {})
@@ -189,6 +190,20 @@ def nix_version_rows(desired, applied, references):
             elif applied is not None and not previous and applied.get("nixPackageDetails"):
                 status = "pending"
         rows.append({"name": name, "expected": versions, "installed": sorted(set(installed)), "status": status})
+    return rows
+
+
+def user_profile_rows(software, installed):
+    """Inventory is informational unless a single declared version can be compared."""
+    pins = nix_pins(software)
+    rows = []
+    for name, version in sorted(set(installed)):
+        declarations = pins.get(name, {})
+        expected = next(iter(declarations.values())).get("version") if len(declarations) == 1 else None
+        status = "unpinned" if not declarations else "unknown"
+        if expected and version:
+            status = "matching" if version == expected else "different"
+        rows.append({"name": name, "installed": version, "expected": expected, "status": status})
     return rows
 
 
@@ -463,6 +478,52 @@ class DriftService:
             raise DriftError("The active system changed during the scan. Scan again.")
         return nix_version_rows(desired, applied, references)
 
+    def user_profile(self, software):
+        # Only the user's default profile, never Home Manager or the system closure.
+        candidates = (self.home / ".nix-profile", self.home / ".local/state/nix/profiles/profile",
+                      Path("/nix/var/nix/profiles/per-user") / self.home.name / "profile")
+        link = next((path for path in candidates if path.exists()), None)
+        if link is None:
+            return []
+        profile = link.resolve(strict=True)
+        if not str(profile).startswith(self.store_root):
+            raise DriftError("User profile is outside the Nix store.")
+        installed = []
+        if (profile / "manifest.json").is_file():
+            data = json.loads(self.runner(["nix", "--extra-experimental-features", "nix-command",
+                                           "profile", "list", "--json", "--profile", str(profile)], timeout=15))
+            elements = data["elements"]
+            for entry in elements.values() if isinstance(elements, dict) else elements:
+                if not entry.get("active", True):
+                    continue
+                # Profile keys can be aliases. The output name carries the package version.
+                outputs = set()
+                for path in entry["storePaths"]:
+                    if not path.startswith(self.store_root) or "/" in path[len(self.store_root):]:
+                        raise DriftError("Invalid user profile output.")
+                    full = path[len(self.store_root):].partition("-")[2]
+                    if not full or not full.isprintable():
+                        raise DriftError("Invalid user profile output name.")
+                    outputs.add(full)
+                if not outputs:
+                    raise DriftError("Missing user profile outputs.")
+                # A single install may have outputs like tool-1.0 and tool-1.0-man.
+                primary = min(outputs, key=len)
+                parts = re.split(r"-(?=[0-9])", primary, maxsplit=1)
+                version = parts[1] if len(parts) == 2 else ""
+                if not all(output == primary or output.startswith(primary + "-") for output in outputs):
+                    version = ""
+                installed.append((parts[0], version))
+        elif (profile / "manifest.nix").is_file():
+            data = json.loads(self.runner(["nix-env", "--query", "--installed", "--json",
+                                           "--profile", str(profile)], timeout=15))
+            installed = [(entry["pname"], entry.get("version") or "") for entry in data.values()]
+        else:
+            raise DriftError("Unsupported user profile format.")
+        if link.resolve(strict=True) != profile:
+            raise DriftError("The user profile changed during the scan. Scan again.")
+        return user_profile_rows(software, installed)
+
     def scan(self, directory_review=None):
         desired = self.desired()
         if desired.get("host", {}).get("username") != self.home.name:
@@ -476,6 +537,11 @@ class DriftService:
         coverage = {"homebrew": False, "files": []}
         versions = []
         software = desired["software"]
+        user_packages = []
+        try:
+            user_packages = self.user_profile(software)
+        except (DriftError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+            warnings.append("Could not verify the active Nix user profile.")
         if software.get("nixPackages") or software.get("nixPackageDetails"):
             try:
                 versions = self.nix_versions(software, applied["software"] if applied else None)
@@ -599,7 +665,8 @@ class DriftService:
                 "configurationToken": digest([desired, applied, evidence["override"], evidence.get("hierarchy")]),
                 "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "destination": str(self.destination.relative_to(self.checkout)), "destinations": destinations,
-                "items": rows, "nixVersions": versions, "directories": directories, "warnings": warnings}
+                "items": rows, "nixVersions": versions, "nixUserPackages": user_packages,
+                "directories": directories, "warnings": warnings}
 
     def selected(self, request):
         plan = self.scan()
